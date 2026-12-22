@@ -162,7 +162,7 @@ class BodyModel:
           self.drugs_timeline[d].append(curr_val)
           metabolites = self.drugs[d].get_metabolites(last_val - curr_val)
           for drug, amount in metabolites:
-            if drug not in self.doses_list:
+            if self.drugs_by_name[drug] not in self.doses_list:
               self.doses_list[self.drugs_by_name[drug]] = []
             self.doses_list[self.drugs_by_name[drug]].insert(0, Dose(self.drugs[self.drugs_by_name[drug]],
                                                              amount, time_t, True))
