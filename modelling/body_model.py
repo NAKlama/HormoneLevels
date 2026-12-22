@@ -157,15 +157,24 @@ class BodyModel:
       time_t = datetime.combine(self.starting_date, time()) + self.step * t
       for d in drugs:
         if t > 0:
-          last_val = self.drugs_timeline[d][-1]
-          curr_val = last_val * self.drugs[d].get_metabolism_factor(self.step)
-          self.drugs_timeline[d].append(curr_val)
-          metabolites = self.drugs[d].get_metabolites(last_val - curr_val)
-          for drug, amount in metabolites:
-            if self.drugs_by_name[drug] not in self.doses_list:
-              self.doses_list[self.drugs_by_name[drug]] = []
-            self.doses_list[self.drugs_by_name[drug]].insert(0, Dose(self.drugs[self.drugs_by_name[drug]],
-                                                             amount, time_t, True))
+          if len(self.drugs[d].add_drugs) == 0:
+            last_val = self.drugs_timeline[d][-1]
+            curr_val = last_val * self.drugs[d].get_metabolism_factor(self.step)
+            self.drugs_timeline[d].append(curr_val)
+            metabolites = self.drugs[d].get_metabolites(last_val - curr_val)
+            for drug, amount in metabolites:
+              if self.drugs_by_name[drug] not in self.doses_list:
+                self.doses_list[self.drugs_by_name[drug]] = []
+              self.doses_list[self.drugs_by_name[drug]].insert(0, Dose(self.drugs[self.drugs_by_name[drug]],
+                                                                       amount, time_t, True))
+          else:
+            val = 0.0
+            for add_d, factor in self.drugs[d].add_drugs:
+              for drug in drugs:
+                if self.drugs[drug].name == add_d:
+                  last_val = self.drugs_timeline[drug][-1]
+                  val = val + (last_val * self.drugs[drug].get_metabolism_factor(self.step) * factor)
+            self.drugs_timeline[d].append(val)
         else:
           self.drugs_timeline[d].append(0.0)
         while d in self.doses_list and \

@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from typing import Optional, List, Tuple
+from typing import Optional, List, Tuple, Dict
 from drugs.drug_classes import DrugClass
 from datetime import timedelta
 from funcy import map
@@ -30,6 +30,9 @@ class Drug(object):
   blood_value_factor:     float
   metabolites:            List[Tuple[str, float]]
   factor:                 float
+  add_drugs:              List[Tuple[str, float]]
+  met_fact_cache:         Dict[timedelta, float]
+
 
   def __init__(self, name: str, half_life: timedelta, drug_class: Optional[DrugClass] = None):
     self.name               = name
@@ -40,6 +43,8 @@ class Drug(object):
     self.flood_in_timedelta = timedelta(hours=1)
     self.metabolites        = []
     self.factor             = 1.0
+    self.add_drugs          = []
+    self.met_fact_cache     = {}
 
   def set_flood_in(self, flood_in: List[float]):
     self.flood_in = flood_in
@@ -50,8 +55,11 @@ class Drug(object):
     self.metabolites.append((drug_in, factor))
 
   def get_metabolism_factor(self, step: timedelta) -> float:
+    if step in self.met_fact_cache:
+      return self.met_fact_cache[step]
     hl_step = self.half_life.total_seconds() / step.total_seconds()
     factor = 2 ** (-1.0 / hl_step)
+    self.met_fact_cache[step] = factor
     return factor
 
   def get_metabolites(self, decay_amount: float) -> List[Tuple[str, float]]:
