@@ -38,6 +38,9 @@ plot_data_type = Union[Tuple[np.ndarray, np.ndarray, np.ndarray],
                        Tuple[np.ndarray, np.ndarray, np.ndarray, str]]
 
 
+mp_ctx = mp.get_context('fork')
+
+
 def calculate_running_statistics(in_data: Tuple[Sequence[int], List[float], int]) \
         -> Tuple[List[float], List[float]]:
   steps, list_avg, i = in_data
@@ -53,6 +56,9 @@ def calculate_running_statistics(in_data: Tuple[Sequence[int], List[float], int]
   return average, std_dev
 
 
+# def calc_avg(lmap)
+
+
 class BodyModel:
   starting_date: date
   step: timedelta
@@ -64,7 +70,7 @@ class BodyModel:
   running_average:  Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]
   running_stddev:   Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]
   lab_levels: Dict[str, List[Tuple[datetime, float]]]
-  lab_events: Dict[str, List[List[Tuple[datetime, float]]]]
+  lab_events: Dict[str, List[List[Tuple[datetime, float, float]]]]
   drugs_timeline: Dict[str, List[float]]
   duration: int
   real_duration: int
@@ -187,15 +193,15 @@ class BodyModel:
         # events_max = len(self.events)-1
         ev_num = 0
         if len(self.events) > 0:
-          if len(self.blood_level_factors[d]) > ev_num + 1:
+          if len(self.blood_level_factors[d]) > 0:
             e_date, e_duration = self.events[ev_num]
             e_date = datetime.combine(e_date, time())
             if e_date+e_duration > t > e_date:
               factor = (t - e_date) / e_duration
               avg_0, stddev_0 = self.blood_level_factors[d][ev_num]
               avg_1, stddev_1 = self.blood_level_factors[d][ev_num+1]
-              avg    = avg_1 * factor    + avg_0    + (1-factor)
-              stddev = stddev_1 * factor + stddev_0 + (1-factor)
+              avg    = avg_1 * factor    + avg_0    * (1-factor)
+              stddev = stddev_1 * factor + stddev_0 * (1-factor)
               return timeline[timepoint], avg, stddev
             elif e_date + e_duration <= t:
               ev_num += 1
@@ -226,29 +232,45 @@ class BodyModel:
 
   def estimate_blood_levels(self, corrected_std_dev: bool = True):
     self.lab_events = {}
+    print(self.labs_list)
     for lab_data in self.labs_list:
       for d in lab_data.labs.keys():
         self.lab_levels[d] = []
         self.lab_events[d] = []
 
+    # print(f"events: {self.events}")
+    for d, val in lab_data.labs.items():
+      for x in range(len(self.events) + 1):
+        self.lab_events[d].append([])
     for lab_data in self.labs_list:
+      confidence = lab_data.confidence
       for d, val in lab_data.labs.items():
         self.lab_levels[d].append((lab_data.time, val))
         if len(self.events) > 0:
+          # print(f"range({len(self.events)+1})")
           for x in range(len(self.events)+1):
-            self.lab_events[d].append([])
-          for n, event in enumerate(self.events):
-            if n == 0 and lab_data.time < datetime.combine(event[0], time()):
-              self.lab_events[d][0].append((lab_data.time, val))
-              break
-            if lab_data.time > datetime.combine(event[0], time()):
-              self.lab_events[d][n+1].append((lab_data.time, val))
-              break
+          # for n, event in enumerate(self.events):
+          #   print(f"0 < {x} < {len(self.events)}: ", end='')
+            if x == 0 and lab_data.time < datetime.combine(self.events[0][0], time()):
+              self.lab_events[d][0].append((lab_data.time, val, confidence))
+              # print(0, end='')
+            elif 0 < x < len(self.events) and \
+                    datetime.combine(self.events[x-1][0], time()) \
+                    < lab_data.time < datetime.combine(self.events[x][0], time()):
+              # print(f".{x}", end='')
+              self.lab_events[d][x].append((lab_data.time, val, confidence))
+            elif x == len(self.events) and datetime.combine(self.events[x-1][0], time()) \
+                    < lab_data.time:
+              # print(f";{x}", end='')
+              self.lab_events[d][x].append((lab_data.time, val, confidence))
+            # print("")
+          # print(self.lab_events)
         else:
           if len(self.lab_events[d]) == 0:
             self.lab_events[d].append([])
-          self.lab_events[d][0].append((lab_data.time, val))
+          self.lab_events[d][0].append((lab_data.time, val, confidence))
 
+    # print(self.lab_events)
     drugs = set(self.lab_levels.keys())
     for d in drugs:
       if d in self.lab_levels:
@@ -258,17 +280,25 @@ class BodyModel:
             self.blood_level_factors[d].append((0.0, 0.0))
 
         for event_num in range(len(self.events)+1):
-          level_matcher = list(map(lambda x: (x[1], self.get_drug_at_timepoint(d, x[0])),
+          level_matcher = list(map(lambda x: (x[1], self.get_drug_at_timepoint(d, x[0]), x[2]),
                                    self.lab_events[d][event_num]))
-          estimates = list(map(lambda x: (x[0] / x[1]), level_matcher))
-          average_est = sum(map(lambda x: x / len(estimates), estimates))
-          levels = list(map(lambda x: (x[0], x[1] * average_est), level_matcher))
-          if len(estimates) > 1 and corrected_std_dev:
-            std_dev = math.sqrt(sum(map(lambda x: (x[0] - x[1])**2, levels)) / (len(levels)-1.5))
+          print(f"{event_num}: {level_matcher}")
+          print(f"{event_num}: {self.lab_events[d][event_num]}")
+          estimates = list(map(lambda x: ((x[0] / x[1]), x[2]), level_matcher))
+          print(f"{event_num}: {estimates}")
+          conf_sum = sum(map(lambda x: x[2], level_matcher))
+          average_est = sum(map(lambda x: (x[0] * x[1]) / conf_sum, estimates))
+          print(f"{event_num}: {average_est}")
+          levels = list(map(lambda x: (x[0], x[1] * average_est, x[2]), level_matcher))
+          if len(levels) > 1 and corrected_std_dev:
+            std_dev = math.sqrt(sum(map(lambda x: x[2]*((x[0] - x[1])**2), levels)) \
+                                / ((len(levels) - 1 / len(levels)) * conf_sum))
             # std_dev = math.sqrt(sum(map(lambda x: (x - average_est)**2, estimates)) / (len(estimates)-1))
-          else:
+          elif len(levels) > 1:
             std_dev = math.sqrt(sum(map(lambda x: (x[0] - x[1]) ** 2, levels)) / len(levels))
             # std_dev = math.sqrt(sum(map(lambda x: (x - average_est)**2, estimates)) / len(estimates))
+          else:
+            std_dev = 0.0
 
           self.blood_level_factors[d][event_num] = (average_est, std_dev)
 
@@ -337,6 +367,8 @@ class BodyModel:
             factor_timeline.append(self.blood_level_factors[drug][0])
         self.factor_timeline[drug] = factor_timeline
 
+
+
         list_avg     = lmap(lambda x: x[0] * x[1][0], zip(timeline, factor_timeline))
         arr_avg = np.array(list_avg)
         arr_min = np.array(lmap(
@@ -346,7 +378,6 @@ class BodyModel:
               lambda x: x[0] * x[1][0] + x[1][1] * stddev_multiplier,
               zip(timeline, factor_timeline)))
 
-        mp_ctx = mp.get_context('fork')
         statistics_data: List[Tuple[Sequence[int], List[float], int]]
         statistics_data = [(steps, list_avg, i) for i in range(3)]
         with mp_ctx.Pool(3) as mp_pool:

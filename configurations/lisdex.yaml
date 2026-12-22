@@ -10,6 +10,7 @@ model:
   days_into_future: 0
 
 graph:
+#  y_window: [ 0, 30 ]
   y_window: [ 0, 20 ]
   y_label: "Amount in body (mg)"
   two_std_dev_in_band: true
@@ -19,12 +20,13 @@ graph:
   deactivate_full_plot: true
   confidence: false
   x_label: Time (h)
-  x_offset: -168  # 7d
+  x_offset: 0
+#  x_offset: -168  # 7d
 #  x_offset: -216  # 9d
   plots:
     - start: 0
 #      end: 24
-      end: 96
+      end: 168
 #      title: Lisdex on day 1
 #      title: Lisdex on day 8
       title: Lisdex on day 8 - 10
@@ -32,7 +34,8 @@ graph:
 
 doses:
   lisdex:
-    - { date: 2020-01-01, time: "00:00:00", dose: 50,
+    - { date: 2020-01-01, time: "09:00:00", dose: 50,
         repeat: {count: 7, unit: day, value: 1}}
-    - { date: 2020-01-10, time: "00:00:00", dose: 50 }
-    - { date: 2020-01-11, time: "00:00:00", dose: 50 }
+    - { date: 2020-01-09, time: "09:00:00", dose: 70 }
+    - { date: 2020-01-10, time: "09:00:00", dose: 50 }
+    - { date: 2020-01-11, time: "09:00:00", dose: 50 }

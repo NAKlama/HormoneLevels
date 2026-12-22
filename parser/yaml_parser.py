@@ -45,6 +45,7 @@ class YAMLmodel(TypedDict):
 class YAMLlabs(TypedDict):
   date:       datetime
   values:     Dict[str, float]
+  confidence: float
 
 
 class YAMLplot(TypedDict):
@@ -117,14 +118,15 @@ class YAMLparser(object):
   @staticmethod
   def _parse_float(data: Dict[str, Any],
                    field_in: Union[str, List[str]],
-                   default: Optional[float] = None) -> Optional[float]:
+                   default: Optional[float] = None,
+                   warn: bool = True) -> Optional[float]:
     res = YAMLparser.__general_parser(data, field_in, float, None, False)
     if res is None:
       res = YAMLparser.__general_parser(data, field_in, int, None, False)
       if res is not None:
         return float(res)
       else:
-        if default is not None:
+        if default is not None and warn:
           print(f"WARNING: Cannot parse {field_in} field as float, defaulting to {default}, got: {data}")
         return default
     else:
@@ -179,7 +181,7 @@ class YAMLparser(object):
             return datetime.combine(date(year=d.year, month=d.month, day=d.day), t)
         else:
           return d
-    raise Exception(f"ERROR: Cannot parse date in {data}")
+    raise Exception(f"ERROR: Cannot parse date in {data}, searchin for {field_in}")
 
   @staticmethod
   def _parse_timedelta(data: Dict[str, Any],
@@ -440,6 +442,7 @@ class YAMLparser(object):
         hour = self._parse_int(lab_data, 'hour', 12)
         hour = self._parse_time(lab_data, 'time', hour)
         lab_date = self._parse_date(lab_data, 'date', hour)
+        confidence = self._parse_float(lab_data, 'confidence', 1.0, False)
         val = self._parse_float(lab_data, ['values', 'value'])
         if val is None:
           if 'values' in lab_data and isinstance(lab_data['values'], dict):
@@ -464,7 +467,7 @@ class YAMLparser(object):
         return None
       if lab_date is None:
         return None
-      return YAMLlabs(date=lab_date, values=values)
+      return YAMLlabs(date=lab_date, values=values, confidence=confidence)
     
     labs = None
     if "labs" in raw_data:
@@ -508,6 +511,8 @@ class YAMLparser(object):
           dose_date = self._parse_date(dose, 'date', hour)
           if dose_date is not None:
             dose_amount = self._parse_float(dose, ['dose', 'amount'])
+            if 'amount' in dose:
+              dose_amount *= 5
             if dose_amount is not None:
               repeat = self._parse_timedelta(dose, "repeat", None)
               if repeat is not None:

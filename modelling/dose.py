@@ -25,6 +25,7 @@ class Dose:
   drug:   Drug
   amount: float
   time:   datetime
+  location: str
   hour_dose: bool
   new_dose: bool
 

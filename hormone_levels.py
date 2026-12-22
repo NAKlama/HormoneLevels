@@ -6,7 +6,7 @@ from drugs import *
 from modelling import *
 from graphing.plot import plot_drugs
 
-import datetime
+from datetime import datetime
 from parser.yaml_parser import *
 from graphing.color_list import get_color
 
@@ -119,7 +119,7 @@ class HormoneLevels:
       lab_values = {}
       for drug_key, value in lab['values'].items():
         lab_values[drug_key] = value
-      self.lab_data_list.append(LabData(lab['date'], lab_values))
+      self.lab_data_list.append(LabData(lab['date'], lab_values, lab['confidence']))
     model.add_lab_data(self.lab_data_list)
 
   @staticmethod
