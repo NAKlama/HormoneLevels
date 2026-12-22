@@ -64,15 +64,16 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
       label = f'{name} average value'
       if no_avg_label:
         label = "_nolegend_"
-      if plot_dates:
-        plt.plot_date(d_t, avg_line,
-                      label=label,
-                      color=color,
-                      linestyle="-",
-                      markersize=0,
-                      zorder=1)
-      else:
-        plt.plot(d_t, avg_line, label=label, color=color, zorder=1)
+      # if plot_dates:
+      #   plt.plot_date(d_t, avg_line,
+      #                 label=label,
+      #                 color=color,
+      #                 linestyle="-",
+      #                 markersize=0,
+      #                 zorder=1)
+      # else:
+      #   plt.plot(d_t, avg_line, label=label, color=color, zorder=1)
+      plt.plot(d_t, avg_line, label=label, color=color, zorder=1)
       plt.axhspan(avg - std_dev, avg + std_dev, facecolor=color, alpha=0.3, zorder=2)
       plt.axhspan(avg - 2*std_dev, avg + 2*std_dev, facecolor=color, alpha=0.2, zorder=2)
   for name, drug_plot in drugs.items():
@@ -139,26 +140,35 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                            'linestyle': avg_style[i],
                            'zorder': 5})
 
-    if plot_dates:
-      if moving_average is not None and name in moving_average:
-        for i in range(3):
-          plt.plot_date(d_t, moving_average[name][i], **keys_avg[i],
-                        linewidth=2,
-                        label=f'{name} {avg_length[i]}d average')
-          if moving_deviation is not None and name in moving_deviation:
-            plt.plot_date(d_t, moving_average[name][i] - moving_deviation[name][i], **keys_avg[i], linewidth=1)
-            plt.plot_date(d_t, moving_average[name][i] + moving_deviation[name][i], **keys_avg[i], linewidth=1)
-      plt.plot_date(d_t, value, **keys_main_plot)
-    else:
-      if moving_average is not None and name in moving_average:
-        for i in range(3):
-          plt.plot(d_t, moving_average[name][i], **keys_avg[i],
-                   linewidth=2,
-                   label=f'{name} {avg_length[i]}d average')
-          if moving_deviation is not None and name in moving_deviation:
-            plt.plot(d_t, moving_average[name][i] - moving_deviation[name][i], **keys_avg[i], linewidth=1)
-            plt.plot(d_t, moving_average[name][i] + moving_deviation[name][i], **keys_avg[i], linewidth=1)
-      plt.plot(d_t, value, **keys_main_plot)
+    # if plot_dates:
+    #   if moving_average is not None and name in moving_average:
+    #     for i in range(3):
+    #       plt.plot_date(d_t, moving_average[name][i], **keys_avg[i],
+    #                     linewidth=2,
+    #                     label=f'{name} {avg_length[i]}d average')
+    #       if moving_deviation is not None and name in moving_deviation:
+    #         plt.plot_date(d_t, moving_average[name][i] - moving_deviation[name][i], **keys_avg[i], linewidth=1)
+    #         plt.plot_date(d_t, moving_average[name][i] + moving_deviation[name][i], **keys_avg[i], linewidth=1)
+    #   plt.plot_date(d_t, value, **keys_main_plot)
+    # else:
+    #   if moving_average is not None and name in moving_average:
+    #     for i in range(3):
+    #       plt.plot(d_t, moving_average[name][i], **keys_avg[i],
+    #                linewidth=2,
+    #                label=f'{name} {avg_length[i]}d average')
+    #       if moving_deviation is not None and name in moving_deviation:
+    #         plt.plot(d_t, moving_average[name][i] - moving_deviation[name][i], **keys_avg[i], linewidth=1)
+    #         plt.plot(d_t, moving_average[name][i] + moving_deviation[name][i], **keys_avg[i], linewidth=1)
+    #   plt.plot(d_t, value, **keys_main_plot)
+    if moving_average is not None and name in moving_average:
+      for i in range(3):
+        plt.plot(d_t, moving_average[name][i], **keys_avg[i],
+                 linewidth=2,
+                 label=f'{name} {avg_length[i]}d average')
+        if moving_deviation is not None and name in moving_deviation:
+          plt.plot(d_t, moving_average[name][i] - moving_deviation[name][i], **keys_avg[i], linewidth=1)
+          plt.plot(d_t, moving_average[name][i] + moving_deviation[name][i], **keys_avg[i], linewidth=1)
+    plt.plot(d_t, value, **keys_main_plot)
 
     # if color is not None:
     #   if plot_markers:
