@@ -6,6 +6,8 @@ from .testosterone_cypionate import TestosteroneCypionate
 from .metylphenidate import Methylphenidate
 from .lisdex import Lisdexamphetamine, Dexamphetamine
 from .cyproterone_acetate import CyproteroneAcetate
+from .hydrocortisone import Hydrocortisone
+from .prednisolone import Prednisolone
 from typing import Optional
 
 
@@ -30,3 +32,7 @@ def drug_db(drug_string: str) -> Optional[type]:
     return Testosterone
   if drug_string.lower() in ["tcyp", "testosterone cypionate"]:
     return TestosteroneCypionate
+  if drug_string.lower() in ["hydrocortisone", "hydrokortison"]:
+    return Hydrocortisone
+  if drug_string.lower() in ["prednisolone", "prednisolon"]:
+    return Prednisolone
