@@ -11,9 +11,10 @@ except ImportError:
 
 import re
 
-date_parser_iso = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-date_parser_eu  = re.compile(r"^(\d{2})[./](\d{2})[./](\d{4})$")
-time_parser     = re.compile(r"^(\d{1,2}):(\d{2}):(\d{2})$")
+date_parser_iso   = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+date_parser_eu    = re.compile(r"^(\d{2})[./](\d{2})[./](\d{4})$")
+time_parser       = re.compile(r"^(\d{1,2}):(\d{2}):(\d{2})$")
+time_parser_short = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 
 T = TypeVar('T', int, float, str, bool)
@@ -160,7 +161,11 @@ class YAMLparser(object):
             # print("matched time")
             return time(hour=int(match.group(1)), minute=int(match.group(2)), second=int(match.group(3)))
           else:
-            print(f"WARNING: time needs to be a valid time, got {data}")
+            match = time_parser_short.match(data[field])
+            if match:
+              return time(hour=int(match.group(1)), minute=int(match.group(2)))
+            else:
+              print(f"WARNING: time needs to be a valid time, got {data}")
     return default
 
   @staticmethod
