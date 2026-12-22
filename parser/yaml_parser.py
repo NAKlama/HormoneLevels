@@ -531,6 +531,40 @@ class YAMLparser(object):
             self.labs.append(lb)
 
   def parse_doses(self, raw_data: Dict[str, Any]) -> None:
+    def _parse_dose_dict(dose_dict):
+      for drug, doses in dose_dict.items():
+        if drug not in self.drugs:
+          print(f"WARNING: Could not find reference {drug} in the drugs section, skipping")
+          continue
+        if not isinstance(doses, list):
+          print(f"WARNING: Doses must be in a list, skipping.\n"
+                f"         got: {doses[0:max(80, len(doses))]}")
+          continue
+        if drug not in self.doses:
+          self.doses[drug] = []
+        for dose in doses:
+          if 'date' in dose:
+            hour = self._parse_int(dose, 'hour', 9)
+            hour = self._parse_time(dose, 'time', hour)
+            dose_date = self._parse_date(dose, 'date', hour)
+            if dose_date is not None:
+              dose_amount = self._parse_float(dose, ['dose', 'amount'])
+              if dose_amount is not None:
+                repeat = self._parse_timedelta(dose, "repeat", None)
+                if repeat is not None:
+                  count = self._parse_int(dose['repeat'], 'count', 1)
+                  for n in range(count):
+                    self.doses[drug].append(YAMLdose(date=dose_date + (n * repeat), dose=dose_amount))
+                else:
+                  self.doses[drug].append(YAMLdose(date=dose_date, dose=dose_amount))
+              else:
+                print(f"WARNING: dose is a mandatory field for a dose, skipping\n"
+                      f"         got {dose}")
+            else:
+              print(f"WARNING: date must be a valid date, got {dose['date']}")
+          else:
+            print(f"WARNING: date is a mandatory field for a dose, skipping\n"
+                  f"         got: {dose}")
     drug_doses = None
     if 'doses' in raw_data:
       drug_doses = raw_data['doses']
@@ -540,38 +574,22 @@ class YAMLparser(object):
       raise Exception("ERROR: Doses is a mandatory field")
     if not isinstance(drug_doses, dict):
       raise Exception("ERROR: Doses needs to be a dict of drugs with a list of doses as value")
-    for drug, doses in drug_doses.items():
-      if drug not in self.drugs:
-        print(f"WARNING: Could not find reference {drug} in the drugs section, skipping")
-        continue
-      if not isinstance(doses, list):
-        print(f"WARNING: Doses must be in a list, skipping.\n"
-              f"         got: {doses[0:max(80, len(doses))]}")
-        continue
-      self.doses[drug] = []
-      for dose in doses:
-        if 'date' in dose:
-          hour = self._parse_int(dose, 'hour', 9)
-          hour = self._parse_time(dose, 'time', hour)
-          dose_date = self._parse_date(dose, 'date', hour)
-          if dose_date is not None:
-            dose_amount = self._parse_float(dose, ['dose', 'amount'])
-            if dose_amount is not None:
-              repeat = self._parse_timedelta(dose, "repeat", None)
-              if repeat is not None:
-                count  = self._parse_int(dose['repeat'], 'count', 1)
-                for n in range(count):
-                  self.doses[drug].append(YAMLdose(date=dose_date+(n*repeat), dose=dose_amount))
-              else:
-                self.doses[drug].append(YAMLdose(date=dose_date, dose=dose_amount))
-            else:
-              print(f"WARNING: dose is a mandatory field for a dose, skipping\n"
-                    f"         got {dose}")
-          else:
-            print(f"WARNING: date must be a valid date, got {dose['date']}")
+
+    if "file" in drug_doses:
+      if not isinstance(drug_doses["file"], str):
+        raise Exception("ERROR: Doses file needs to be a string representing the path to a yaml file")
+      doses_file = Path(drug_doses["file"])
+      if not doses_file.exists():
+        raise Exception("ERROR: Doses file does not exist")
+      with doses_file.open('r') as doses_fd:
+        raw_doses_yaml_data = load(doses_fd, Loader=Loader)
+        if not isinstance(raw_doses_yaml_data, dict):
+          raise Exception("ERROR: Doses needs to be a dict of drugs with a list of doses as value")
         else:
-          print(f"WARNING: date is a mandatory field for a dose, skipping\n"
-                f"         got: {dose}")
+          _parse_dose_dict(raw_doses_yaml_data)
+
+    _parse_dose_dict(drug_doses)
+
     cumulative_length = 0
     for doses in self.doses.values():
       cumulative_length += len(doses)
