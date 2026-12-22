@@ -154,6 +154,10 @@ class YAMLparser(object):
     for field in field_in:
       if field in data:
         # print(f"{data[field]} ({type(data[field])})")
+        if isinstance(data[field], int):
+          minute = data[field] % 60
+          hour = data[field] // 60
+          return time(hour=hour, minute=minute)
         if isinstance(data[field], str):
           # print(data[field])
           match = time_parser.match(data[field])
