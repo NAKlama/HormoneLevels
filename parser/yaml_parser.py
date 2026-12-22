@@ -57,6 +57,12 @@ class YAMLplot(TypedDict):
   x_ticks:        Optional[int]
   y_window:       Optional[Tuple[float, float]]
 
+class YAMLplot_band(TypedDict):
+  color: str
+  min: float
+  max: float
+  alpha: Optional[float]
+
 
 class YAMLgraph(TypedDict):
   y_window:             Tuple[float, float]
@@ -70,6 +76,7 @@ class YAMLgraph(TypedDict):
   deactivate_full_plot: bool
   prediction_error:     bool
   use_x_date:           bool
+  bands:                List[YAMLplot_band]
 
 
 class YAMLparser(object):
@@ -388,9 +395,26 @@ class YAMLparser(object):
         print(f"WARNING: past_days is a mandatory category, missing in entry, discarding\n\t{plot_data}")
         return None
 
+    def parse_bands(band_data: Dict[str, Union[int, float, str]]) -> Optional[YAMLplot_band]:
+      color   = self._parse_str(band_data, ['color', 'colour'])
+      min_val = self._parse_float(band_data, 'min')
+      max_val = self._parse_float(band_data, 'max')
+      alpha   = self._parse_float(band_data, 'alpha')
+      if color is None:
+        print(f"WARNING: band data is missing color, discarding\n\t{band_data}")
+        return None
+      if min_val is None:
+        print(f"WARNING: band data is missing min, discarding\n\t{band_data}")
+        return None
+      if max_val is None:
+        print(f"WARNING: band data is missing max, discarding\n\t{band_data}")
+        return None
+      return YAMLplot_band(color=color, min=min_val, max=max_val, alpha=alpha)
+
     y_window: Tuple[int, int]   = (0, 400)
     two_std_dev_in_band:  bool  = True
     plots: List[YAMLplot]       = []
+    bands: List[YAMLplot_band]  = []
     units                       = timedelta(hours=1)
     deactivate_full_plot        = False
     confidence                  = True
@@ -418,6 +442,17 @@ class YAMLparser(object):
       x_label = self._parse_str(graph, ['x-label', 'x_label'], x_label)
       y_label = self._parse_str(graph, ['y-label', 'y_label'], y_label)
       x_offset = self._parse_int(graph, ['x_offset', 'x-offset'], 0)
+      if "bands" in graph:
+        bnds = graph["bands"]
+        if isinstance(bnds, dict):
+          b = parse_bands(bnds)
+          if b is not None:
+            bands.append(b)
+        elif isinstance(bnds, list):
+          for bnd in bnds:
+            b = parse_bands(bnd)
+            if b is not None:
+              bands.append(b)
       if "plots" in graph:
         plts = graph['plots']
         if isinstance(plts, dict):
@@ -441,7 +476,8 @@ class YAMLparser(object):
                            y_label=y_label,
                            x_offset=x_offset,
                            prediction_error=prediction_error,
-                           use_x_date=use_x_date
+                           use_x_date=use_x_date,
+                           bands=bands,
                            )
 
   def parse_labs(self, raw_data: Dict[str, Any]) -> None:
@@ -520,12 +556,10 @@ class YAMLparser(object):
           dose_date = self._parse_date(dose, 'date', hour)
           if dose_date is not None:
             dose_amount = self._parse_float(dose, ['dose', 'amount'])
-            if 'amount' in dose:
-              dose_amount *= 5
             if dose_amount is not None:
               repeat = self._parse_timedelta(dose, "repeat", None)
               if repeat is not None:
-                count  = self._parse_int(dose['repeat'], 'count', 1) + 1
+                count  = self._parse_int(dose['repeat'], 'count', 1)
                 for n in range(count):
                   self.doses[drug].append(YAMLdose(date=dose_date+(n*repeat), dose=dose_amount))
               else:

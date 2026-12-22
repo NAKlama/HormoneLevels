@@ -6,7 +6,7 @@ from drugs import *
 from modelling import *
 from graphing.plot import plot_drugs
 
-from datetime import datetime
+import datetime as dt
 from parser.yaml_parser import *
 from graphing.color_list import get_color
 
@@ -24,16 +24,16 @@ class HormoneLevels:
   model:              BodyModel
   lab_data_list:      List[LabData]
   days_into_future:   int
-  now:                Union[datetime, float]
+  now:                Union[dt.datetime, float]
   duration_factor:    float
   duration:           float
   y_window:           Tuple[float, float]
   data:               Tuple[np.ndarray, Dict[str, plot_data_type]]
   confidence:         Optional[float]
   avg_levels:         Dict[str, Tuple[float, float, str]]
-  lab_levels:         Dict[str, Tuple[List[Union[int, datetime]], List[float]]]
+  lab_levels:         Dict[str, Tuple[List[Union[int, dt.datetime]], List[float]]]
   xticks:             int
-  start_model:        datetime
+  start_model:        dt.datetime
 
   def __init__(self):
     # starttime = datetime.now()
@@ -43,13 +43,16 @@ class HormoneLevels:
     self.get_std_dev_vars(self.config)
     self.model = BodyModel(self.config.model['start_date'],
                            self.config.model['timedelta'])
+    self.days_into_future = self.config.model['days_into_future']
+
+    now = datetime.now()
+    tomorrow = dt.datetime.combine(now.date(), time()) + dt.timedelta(days=1)
 
     self.add_drugs(self.model, self.drugs)
-    self.add_doses(self.model, self.config)
+    self.add_doses(self.model, self.config, latest=tomorrow + dt.timedelta(days=self.days_into_future))
     self.get_lab_data(self.model, self.config)
     self.add_events(self.model, self.config)
 
-    self.days_into_future = self.config.model['days_into_future']
     self.model.calculate_timeline(date.today() + timedelta(days=self.days_into_future))
 
     if len(self.lab_data_list) > 0:
@@ -73,7 +76,7 @@ class HormoneLevels:
 
     self.print_estimates()
     self.calculate_xticks()
-    self.start_model = datetime.combine(self.config.model['start_date'], time())
+    self.start_model = dt.datetime.combine(self.config.model['start_date'], time())
 
     if not self.config.graph['confidence']:
       self.confidence = None
@@ -108,10 +111,11 @@ class HormoneLevels:
       model.add_drugs(drug_key, drug_class)
 
   @staticmethod
-  def add_doses(model: BodyModel, config: YAMLparser) -> None:
+  def add_doses(model: BodyModel, config: YAMLparser, latest: Optional[dt.datetime] = None) -> None:
     for drug_name, doses in config.doses.items():
       for dose in doses:
-        model.add_dose(drug_name, dose['dose'], dose['date'])
+        if latest is None or dose['date'] < latest:
+          model.add_dose(drug_name, dose['dose'], dose['date'])
 
   def get_lab_data(self, model: BodyModel, config: YAMLparser):
     self.lab_data_list = []
@@ -139,7 +143,7 @@ class HormoneLevels:
               f"dose of {model.doses_amount[drug_key] / model.doses_count[drug_key]:5.3f}mg")
 
   def calculate_now(self) -> float:
-    seconds_since_start = float((datetime.today() - datetime.combine(self.model.starting_date, time())).total_seconds())
+    seconds_since_start = float((dt.datetime.today() - dt.datetime.combine(self.model.starting_date, time())).total_seconds())
     return seconds_since_start / (3600.0 * float(self.config.graph['units'] / self.config.model['timedelta']))
 
   def get_data(self) -> Tuple[Tuple[np.ndarray, Dict[str, plot_data_type]], float]:
@@ -165,7 +169,7 @@ class HormoneLevels:
     return data, confidence
 
   def calculate_lab_levels(self) -> Tuple[Dict[str, Tuple[float, float, str]],
-                                          Dict[str, Tuple[List[Union[int, datetime]], List[float]]]
+                                          Dict[str, Tuple[List[Union[int, dt.datetime]], List[float]]]
                                           ]:
     avg_levels = {}
     if len(self.lab_data_list) > 0:
@@ -202,7 +206,7 @@ class HormoneLevels:
     if not self.config.graph['deactivate_full_plot']:
       if self.config.graph['use_x_date']:
         x_win = (self.start_model, self.start_model + self.config.graph['units'] * self.duration)
-        self.now = datetime.now()
+        self.now = dt.datetime.now()
       else:
         x_win = (0, self.duration)
       plot_drugs(data=self.data,
@@ -220,6 +224,7 @@ class HormoneLevels:
                  moving_average=self.model.running_average,
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
+                 bands=self.config.graph['bands'],
                  )
 
   def plots(self) -> None:
@@ -237,7 +242,7 @@ class HormoneLevels:
       if self.config.graph['use_x_date']:
         x_win = (self.start_model + self.config.graph['units'] * past_window,
                  self.start_model + self.config.graph['units'] * future_window)
-        self.now = datetime.now()
+        self.now = dt.datetime.now()
       else:
         x_win = (past_window, future_window)
       plot_drugs(data=self.data,
@@ -255,6 +260,7 @@ class HormoneLevels:
                  moving_average=self.model.running_average,
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
+                 bands=self.config.graph['bands'],
                  )
 
   def plot_prediction_error(self) -> None:
@@ -263,8 +269,8 @@ class HormoneLevels:
       prediction_data = {}
       arrays = {}
       if self.config.graph['use_x_date']:
-        min_t = datetime(2200, 12, 31, 23, 59, 59)
-        max_t = datetime(1970, 1, 1, 0, 0, 0)
+        min_t = dt.datetime(2200, 12, 31, 23, 59, 59)
+        max_t = dt.datetime(1970, 1, 1, 0, 0, 0)
       else:
         min_t = 10000000
         max_t = 0
@@ -273,7 +279,7 @@ class HormoneLevels:
       for lab in self.config.labs:
         lab_date = lab['date']
         lab_value = lab['values']
-        plot_start = datetime.combine(self.config.model['start_date'], time(0, 0, 0))
+        plot_start = dt.datetime.combine(self.config.model['start_date'], time(0, 0, 0))
         if self.config.graph['use_x_date']:
           lab_time = lab_date
           min_t = min(min_t, lab_time)

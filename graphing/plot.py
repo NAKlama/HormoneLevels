@@ -20,6 +20,7 @@ import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 
+from parser.yaml_parser import YAMLplot_band
 
 plot_data = Union[Tuple[np.ndarray, np.ndarray, np.ndarray],
                   Tuple[np.ndarray, np.ndarray, np.ndarray, str]]
@@ -42,7 +43,9 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                plot_markers:      bool = False,
                no_avg_label:      bool = True,
                plot_dates:        bool = False,
-               avg_length:        Optional[Tuple[int, int, int]] = None):
+               avg_length:        Optional[Tuple[int, int, int]] = None,
+               bands:             Optional[List[YAMLplot_band]] = None,
+               ):
   avg_colors = ["#A00000", "#006000", "#000000"]
   avg_style  = [":", "-.", "--"]
   if avg_length is None:
@@ -286,6 +289,13 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
     #                    zorder=5)
     #       plt.plot(d_t, value, label=f'{name}', zorder=4)
 
+    if bands is not None:
+      for band in bands:
+        if 'alpha' in band and band['alpha'] is not None:
+          plt.axhspan(band['min'], band['max'], color=band['color'], alpha=band['alpha'], zorder=0)
+        else:
+          plt.axhspan(band['min'], band['max'], color=band['color'], zorder=0)
+
     if confidence_val is not None and plot_cofidence:
       if color is not None:
         plt.fill_between(d_t, minimum, maximum, label=f'{name} {confidence_val}% confidence interval',
@@ -306,7 +316,7 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
       # x_axis = axis.get_xaxis()
       axis = plt.gca()
       axis.xaxis.axis_date()
-      axis.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+      # axis.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
       axis.xaxis.set_major_locator(mdates.AutoDateLocator())
       plt.gcf().autofmt_xdate()
     else:
@@ -317,7 +327,7 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
   plt.grid()
   plt.axhline(y=0.0, color='k', zorder=0)
   if now is not None:
-    plt.axvline(now, color="red", linewidth=1, zorder=0)
+    plt.axvline(now, color="red", alpha=0.5, linewidth=1, zorder=2)
   if x_label is None:
     plt.xlabel("Time (days)")
   else:
@@ -326,5 +336,5 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
     plt.ylabel("Drug in body (mg)")
   else:
     plt.ylabel(y_label)
-  plt.legend(loc="lower center")
+  plt.legend(loc="upper right")
   plt.show()
