@@ -52,6 +52,7 @@ MODEL_TIME_UNIT_MICROSECONDS = {
   'milliseconds': 1000,
   'microseconds': 1,
 }
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -86,7 +87,12 @@ def _configured_dose_file(config_path: Path, config: Dict[str, Any]) -> Optional
     raise ValueError("The 'doses.file' value must be a path")
   path = Path(source_file).expanduser()
   if not path.is_absolute():
-    path = config_path.parent / path
+    project_relative_path = (PROJECT_ROOT / path).resolve()
+    config_relative_path = (config_path.parent / path).resolve()
+    config_is_in_project = PROJECT_ROOT in config_path.resolve().parents
+    path = (project_relative_path if project_relative_path.exists()
+            or (not config_relative_path.exists() and config_is_in_project)
+            else config_relative_path)
   return path.resolve()
 
 
@@ -1585,7 +1591,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       _parse_configuration_section('doses', yaml.safe_dump(inline_doses, sort_keys=False))
       target_path = _sibling_dose_path(config_path, request.forms.get('dose_file_name', ''))
       _write_new_yaml(target_path, inline_doses)
-      config_data[section] = {'file': target_path.name}
+      file_reference = Path(os.path.relpath(target_path.resolve(), PROJECT_ROOT)).as_posix()
+      config_data[section] = {'file': file_reference}
       try:
         _write_yaml_with_backup(config_path, config_data)
       except BaseException:

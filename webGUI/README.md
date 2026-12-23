@@ -38,9 +38,12 @@ Dose changes are written to the path declared by `doses.file` when present;
 otherwise, inline `doses` in the selected configuration are updated. The
 Configuration Doses tab hides dose records and provides controls to move inline
 doses to a new `.yaml` or `.yml` file beside the configuration, or reintegrate
-an external dose file into the configuration. The external source file is kept
-after reintegration. Configurations without either form continue to use a
-`<config-name>.doses.yaml` file beside the configuration. Use `--output`,
+an external dose file into the configuration. New `doses.file` references use
+paths relative to the project root (for example, `configurations/history.yaml`);
+run the app from the project root so graph generation resolves those paths.
+The external source file is kept after reintegration. Configurations without
+either form continue to use a `<config-name>.doses.yaml` file beside the
+configuration. Use `--output`,
 `--host`, and `--port` to override the defaults. The server binds to localhost
 unless explicitly configured otherwise.
 

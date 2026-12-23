@@ -10,7 +10,7 @@ from wsgiref.util import setup_testing_defaults
 import yaml
 
 from parser.yaml_parser import YAMLparser
-from webGUI.dose_editor import DoseStore, _available_drug_names, create_app
+from webGUI.dose_editor import DoseStore, _available_drug_names, _generate_plots, create_app
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -659,7 +659,11 @@ model:
 
     self.assertEqual(moved['status'], 303)
     updated = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
-    self.assertEqual(updated['doses'], {'file': 'history.yaml'})
+    dose_file_reference = Path(updated['doses']['file'])
+    project_root = Path(__file__).resolve().parents[1]
+    self.assertFalse(dose_file_reference.is_absolute())
+    self.assertEqual((project_root / dose_file_reference).resolve(),
+                     (self.directory / 'history.yaml').resolve())
     self.assertEqual(DoseStore(self.config_path).doses['hc'], [{
       'date': '2026-12-21', 'time': '08:00', 'dose': 10.0,
       'repeat': {'unit': 'day', 'value': 1, 'count': 2},
@@ -667,6 +671,19 @@ model:
     backups = list(self.directory.glob('config.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
     self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
+
+  def test_hormones_ev_graphs_generate_from_project_relative_dose_file(self):
+    project_root = Path(__file__).resolve().parents[1]
+    config_path = project_root / 'configurations' / 'hormones_ev.yaml'
+    output_directory = self.directory / 'plots'
+    output_directory.mkdir()
+
+    plot_files = _generate_plots(config_path, output_directory)
+
+    self.assertTrue(plot_files)
+    self.assertTrue(all(plot_file.suffix == '.svg' for plot_file in plot_files))
+    self.assertTrue(all(plot_file.is_file() and plot_file.stat().st_size > 0
+                        for plot_file in plot_files))
 
   def test_external_doses_can_be_reintegrated_into_configuration(self):
     external_path = self.directory / 'history.yaml'
