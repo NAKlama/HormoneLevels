@@ -213,7 +213,7 @@ class HormoneLevels:
     if self.plot_directory is None:
       return None
     self.plot_directory.mkdir(parents=True, exist_ok=True)
-    path = self.plot_directory / f'plot-{len(self.plot_files) + 1}.png'
+    path = self.plot_directory / f'plot-{len(self.plot_files) + 1}.svg'
     self.plot_files.append(path)
     return path
 

@@ -24,7 +24,7 @@ import yaml
 TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
 PLOT_CACHE_MINUTES_MAX = 1440
-CHART_SIZE_OPTIONS = (50, 75, 100)
+CHART_SIZE_OPTIONS = (50, 75, 100, 125, 150, 200)
 MODEL_TIME_UNITS = (
   ('weeks', 'Weeks'),
   ('days', 'Days'),
@@ -435,8 +435,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .chart-thumbnail[aria-current="true"] {{ border-color: #174e78; }}
     .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
     .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
-    .selected-chart {{ display: block; height: auto; max-width: 100%; width: 100%; }}
-    .selected-chart-container {{ display: block; max-width: 100%; }}
+    .selected-chart {{ display: block; height: auto; max-width: none; width: 100%; }}
+    .selected-chart-container {{ display: block; }}
     .plot-controls {{ align-items: center; display: flex; gap: .5rem; justify-content: flex-end; margin-top: .5rem; }}
     .plot-controls p {{ font-size: .75rem; margin: 0; }}
     .refresh-button {{ align-items: center; display: inline-flex; justify-content: center; padding: .4rem; }}
@@ -1348,7 +1348,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       if minutes_value > PLOT_CACHE_MINUTES_MAX:
         raise ValueError(f'Cache lifetime must not exceed {PLOT_CACHE_MINUTES_MAX} minutes')
       if chart_size not in {str(size) for size in CHART_SIZE_OPTIONS}:
-        raise ValueError('Chart width must be 50, 75, or 100 percent')
+        raise ValueError('Chart width must be one of: 50%, 75%, 100%, 125%, 150%, or 200%')
       settings = {
         'cache_minutes': minutes_value,
         'auto_regenerate': auto_regenerate,

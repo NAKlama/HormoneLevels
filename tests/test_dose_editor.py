@@ -379,7 +379,7 @@ doses:
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
     chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
     chart_directory.mkdir()
-    charts = (chart_directory / 'plot-1.png', chart_directory / 'plot-2.png')
+    charts = (chart_directory / 'plot-1.svg', chart_directory / 'plot-2.svg')
     charts[0].write_bytes(b'first fake image')
     charts[1].write_bytes(b'second fake image')
     with patch('webGUI.dose_editor._generate_plots', return_value=charts) as generate_plots:
@@ -395,29 +395,30 @@ doses:
     self.assertIn('<div class="chart-thumbnails" aria-label="Chart thumbnails">', page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=1&amp;select=1" aria-current="true"', page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', page['body'])
-    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.png?v=', page['body'])
+    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.svg?v=', page['body'])
     self.assertIn('alt="Hormone level chart 1"', page['body'])
     self.assertNotIn('<figcaption>', page['body'])
     self.assertNotIn('Chart 1</figcaption>', page['body'])
     self.assertEqual(page['body'].count('class="selected-chart"'), 1)
     self.assertEqual(selected_page['status'], 200)
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1" aria-current="true"', selected_page['body'])
-    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.png?v=', selected_page['body'])
-    self.assertNotIn('class="selected-chart" src="/plots/' + config_id + '/plot-1.png', selected_page['body'])
+    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.svg?v=', selected_page['body'])
+    self.assertNotIn('class="selected-chart" src="/plots/' + config_id + '/plot-1.svg', selected_page['body'])
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', configuration_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', doses_page['body'])
     generate_plots.assert_called_once_with(self.config_path.resolve(), chart_directory)
-    image = self.request(f'/plots/{config_id}/plot-1.png')
+    image = self.request(f'/plots/{config_id}/plot-1.svg')
     self.assertEqual(image['status'], 200)
+    self.assertTrue(dict(image['headers'])['Content-Type'].startswith('image/svg+xml'))
     self.assertEqual(image['body'], 'first fake image')
 
   def test_dashboard_regenerates_charts_after_cache_expires(self):
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
+    chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
@@ -432,7 +433,7 @@ doses:
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
+    chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
@@ -456,7 +457,7 @@ doses:
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
+    chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
@@ -489,35 +490,38 @@ doses:
     self.assertIn('name="cache_minutes" min="1" max="1440"', page['body'])
     self.assertIn('<select name="chart_size">', page['body'])
     self.assertIn('<option value="100" selected>100%</option>', page['body'])
+    self.assertIn('<option value="125">125%</option>', page['body'])
+    self.assertIn('<option value="150">150%</option>', page['body'])
+    self.assertIn('<option value="200">200%</option>', page['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', page['body'])
 
     saved = self.request('/options', 'POST', {
       'config': 'config.yaml',
       'cache_minutes': '5',
       'auto_regenerate': 'on',
-      'chart_size': '50',
+      'chart_size': '150',
     })
 
     self.assertEqual(saved['status'], 303)
     settings_path = self.app.config['options_path']
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
-                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 50})
+                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150})
     self.set_app(create_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
-    self.assertIn('<option value="50" selected>50%</option>', persisted['body'])
+    self.assertIn('<option value="150" selected>150%</option>', persisted['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', persisted['body'])
 
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
+    chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)), \
         patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0)):
       dashboard = self.request('/')
     self.assertIn('data-seconds="300">05:00</span>', dashboard['body'])
-    self.assertIn('class="selected-chart-container" style="width: 50%"', dashboard['body'])
+    self.assertIn('class="selected-chart-container" style="width: 150%"', dashboard['body'])
 
   def test_invalid_cache_lifetime_is_rejected(self):
     response = self.request('/options', 'POST', {
@@ -537,7 +541,7 @@ doses:
     })
 
     self.assertEqual(response['status'], 400)
-    self.assertIn('Chart width must be 50, 75, or 100 percent', response['body'])
+    self.assertIn('Chart width must be one of: 50%, 75%, 100%, 125%, 150%, or 200%', response['body'])
     self.assertFalse(self.app.config['options_path'].exists())
 
   def test_manual_expiry_waits_for_chart_selection_to_regenerate(self):
@@ -549,7 +553,7 @@ doses:
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
+    chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
