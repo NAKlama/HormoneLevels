@@ -395,11 +395,53 @@ doses:
     chart.write_bytes(b'fake image')
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
-        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 119, 120, 120)):
+        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0, 119, 119, 120, 120, 120)):
       self.request('/')
       self.request('/')
       self.request('/')
 
+    self.assertEqual(generate_plots.call_count, 2)
+
+  def test_saving_dose_regenerates_cached_charts_immediately(self):
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+      b'config.yaml').hexdigest()[:16]
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.png'
+    chart.write_bytes(b'fake image')
+
+    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
+      self.request('/')
+      saved = self.request('/save', 'POST', {
+        'mode': 'add',
+        'drug': 'hc',
+        'date': '2026-12-23',
+        'time': '07:15',
+        'dose': '5',
+      })
+      self.assertEqual(saved['status'], 303)
+      self.assertEqual(generate_plots.call_count, 2)
+
+      dashboard = self.request('/')
+
+    self.assertEqual(dashboard['status'], 200)
+    self.assertEqual(generate_plots.call_count, 2)
+
+  def test_dashboard_can_force_chart_regeneration_and_shows_countdown(self):
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+      b'config.yaml').hexdigest()[:16]
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.png'
+    chart.write_bytes(b'fake image')
+
+    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
+      page = self.request('/')
+      regenerated = self.request('/?config=config.yaml&chart=1&regenerate=1')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('name="regenerate" value="1"', page['body'])
+    self.assertIn('id="plot-cache-countdown"', page['body'])
+    self.assertIn('data-seconds="120">120</span>', page['body'])
+    self.assertEqual(regenerated['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
 
   def test_configuration_page_shows_selected_yaml(self):

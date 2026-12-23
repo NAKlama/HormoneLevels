@@ -394,6 +394,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
     .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
     .selected-chart {{ display: block; height: auto; max-width: 100%; }}
+    .plot-controls {{ align-items: center; display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }}
+    .plot-controls p {{ margin: 0; }}
     @media (max-width: 700px) {{
       .app {{ grid-template-columns: 1fr; }}
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
@@ -738,22 +740,36 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   plot_cache = {}
   plot_cache_lock = Lock()
 
-  def get_cached_plots(config_name: str) -> Tuple[Path, ...]:
+  def get_cached_plots(config_name: str, force: bool = False) -> Tuple[Path, ...]:
     config_path = config_files[config_name]
     config_stat = config_path.stat()
     config_signature = (config_stat.st_mtime_ns, config_stat.st_size)
     now = monotonic()
     with plot_cache_lock:
       cached = plot_cache.get(config_name)
-      if cached is not None:
+      if cached is not None and not force:
         cached_at, cached_signature, plot_files = cached
         if (cached_signature == config_signature and now - cached_at < PLOT_CACHE_SECONDS
             and all(plot_file.is_file() for plot_file in plot_files)):
           return plot_files
 
+      if force:
+        plot_cache.pop(config_name, None)
       plot_files = _generate_plots(config_path, plot_directories[config_name])
       plot_cache[config_name] = (monotonic(), config_signature, plot_files)
       return plot_files
+
+  def invalidate_cached_plots(config_name: str) -> bool:
+    with plot_cache_lock:
+      return plot_cache.pop(config_name, None) is not None
+
+  def cached_plots_seconds_remaining(config_name: str) -> int:
+    with plot_cache_lock:
+      cached = plot_cache.get(config_name)
+      if cached is None:
+        return 0
+      cached_at, _, _ = cached
+      return max(0, math.ceil(PLOT_CACHE_SECONDS - (monotonic() - cached_at)))
 
   def get_store(config_name: Optional[str]) -> DoseStore:
     if not config_name:
@@ -785,7 +801,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     content = f'<h1>Hormone levels</h1><p>Charts generated from <strong>{escape(selected_config)}</strong>.</p>'
     selected_chart = None
     try:
-      plot_files = get_cached_plots(selected_config)
+      plot_files = get_cached_plots(selected_config, force=request.query.get('regenerate') == '1')
       if plot_files:
         config_id = config_ids[selected_config]
         try:
@@ -793,6 +809,29 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         except ValueError:
           selected_index = 0
         selected_index = max(0, min(selected_index, len(plot_files) - 1))
+        selected_chart = selected_index + 1
+        remaining_seconds = cached_plots_seconds_remaining(selected_config)
+        content += (
+          '<div class="plot-controls">'
+          '<form action="/" method="get">'
+          f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
+          f'<input type="hidden" name="chart" value="{selected_chart}">'
+          '<button type="submit" name="regenerate" value="1">Regenerate pictures</button>'
+          '</form>'
+          f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
+          f'data-seconds="{remaining_seconds}">{remaining_seconds}</span> seconds.</p>'
+          '</div>'
+          '''<script>
+            const cacheCountdown = document.getElementById('plot-cache-countdown');
+            if (cacheCountdown) {
+              let seconds = Number(cacheCountdown.dataset.seconds);
+              window.setInterval(() => {
+                seconds = Math.max(0, seconds - 1);
+                cacheCountdown.textContent = String(seconds);
+              }, 1000);
+            }
+          </script>'''
+        )
         thumbnail_tags = []
         image_urls = []
         for index, plot_file in enumerate(plot_files, start=1):
@@ -805,7 +844,6 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
             f'<a class="chart-thumbnail" href="/?{escape(chart_query, quote=True)}"{current}>'
             f'<img src="{escape(image_url, quote=True)}" alt="Select hormone level chart {index}"></a>'
           )
-        selected_chart = selected_index + 1
         content += (
           '<div class="chart-gallery">'
           f'<div class="chart-thumbnails" aria-label="Chart thumbnails">{"".join(thumbnail_tags)}</div>'
@@ -961,6 +999,11 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return _render_page(store, edit=edit, error=str(error), form_values=values,
                           config_files=config_files, selected_config=selected_config,
                           default_config=default_config)
+    if invalidate_cached_plots(selected_config):
+      try:
+        get_cached_plots(selected_config)
+      except Exception:
+        pass
     redirect_query = {'saved': '1'}
     if selected_config != default_config:
       redirect_query['config'] = selected_config
