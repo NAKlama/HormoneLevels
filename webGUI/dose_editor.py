@@ -90,6 +90,36 @@ def _configured_dose_file(config_path: Path, config: Dict[str, Any]) -> Optional
   return path.resolve()
 
 
+def _dose_section_key(config: Dict[str, Any]) -> str:
+  return 'doses' if 'doses' in config or 'dose' not in config else 'dose'
+
+
+def _dose_storage_path(config_path: Path, config: Dict[str, Any]) -> Optional[Path]:
+  configured_file = _configured_dose_file(config_path, config)
+  if configured_file is not None:
+    return configured_file
+  if _dose_section_key(config) not in config:
+    default_file = config_path.with_name(f'{config_path.stem}.doses.yaml')
+    if default_file.is_file():
+      return default_file.resolve()
+  return None
+
+
+def _sibling_dose_path(config_path: Path, file_name: str) -> Path:
+  file_name = file_name.strip()
+  if (not file_name or file_name in ('.', '..') or '/' in file_name or '\\' in file_name
+      or Path(file_name).is_absolute() or Path(file_name).name != file_name):
+    raise ValueError('Enter a filename located beside the configuration file')
+  if Path(file_name).suffix.lower() not in ('.yaml', '.yml'):
+    raise ValueError('The dose filename must end in .yaml or .yml')
+  path = config_path.parent / file_name
+  if path.resolve().parent != config_path.parent.resolve() or path.resolve() == config_path:
+    raise ValueError('The dose file must be located beside the configuration file')
+  if path.exists():
+    raise ValueError(f'The dose file {file_name} already exists')
+  return path
+
+
 def _parse_date(value: Any) -> date:
   if isinstance(value, datetime):
     return value.date()
@@ -225,6 +255,19 @@ def _write_yaml_with_backup(path: Path, data: Any) -> Optional[Path]:
   finally:
     if temporary_path is not None and temporary_path.exists():
       temporary_path.unlink()
+
+
+def _write_new_yaml(path: Path, data: Any) -> None:
+  try:
+    output = path.open('x', encoding='utf-8')
+  except FileExistsError as error:
+    raise ValueError(f'The dose file {path.name} already exists') from error
+  try:
+    with output:
+      yaml.safe_dump(data, output, sort_keys=False, allow_unicode=True)
+  except BaseException:
+    path.unlink(missing_ok=True)
+    raise
 
 
 class DoseStore:
@@ -1042,6 +1085,31 @@ def _parse_configuration_section(section: str, section_yaml: str) -> Any:
   return value
 
 
+def _render_dose_storage_editor(selected_config: str, section: str, config_path: Path,
+                                config_data: Dict[str, Any]) -> str:
+  section_value = config_data.get(section) or {}
+  if not isinstance(section_value, dict):
+    return '<p class="error">The doses section must be a YAML mapping.</p>'
+  configured_file = _dose_storage_path(config_path, config_data)
+  if configured_file is not None:
+    file_name = configured_file.name
+    return f'''<p>Doses are stored in the separate file <strong>{escape(file_name)}</strong>.</p>
+      <form class="section-editor" action="/configuration/doses/integrate" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <button type="submit">Reintegrate doses into configuration</button>
+      </form>
+      <p>The existing dose file is kept as a copy after reintegration.</p>'''
+  default_name = f'{config_path.stem}.doses.yaml'
+  return f'''<p>Doses are stored in this configuration file.</p>
+      <form class="section-editor" action="/configuration/doses/separate" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <label>Dose file name (saved beside the configuration)
+          <input type="text" name="dose_file_name" value="{escape(default_name, quote=True)}" required>
+        </label>
+        <button type="submit">Move doses to separate file</button>
+      </form>'''
+
+
 def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[str, Path],
                                selected_config: str, error: Optional[str] = None,
                                saved: bool = False,
@@ -1067,6 +1135,9 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     elif SECTION_ALIASES.get(str(section)) == 'model':
       values_override = model_values_override if str(section) == selected_section else None
       section_editor = _render_model_editor(selected_config, str(section), value, values_override)
+    elif SECTION_ALIASES.get(str(section)) == 'doses':
+      section_editor = _render_dose_storage_editor(
+        selected_config, str(section), config_files[selected_config], config_data)
     else:
       section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
       if section_override is not None and section_override[0] == section:
@@ -1482,6 +1553,90 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       content = f'<h1>Configuration</h1><p class="error" role="alert">{escape(str(error))}</p>'
       return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
 
+  def render_dose_storage_error(config_path: Path, selected_config: str,
+                                error: Exception) -> str:
+    try:
+      config_data = _read_yaml(config_path)
+    except (OSError, ValueError):
+      config_data = {}
+    return _render_configuration_page(config_data, config_files, selected_config,
+                                      error=str(error), selected_section=_dose_section_key(config_data))
+
+  @app.post('/configuration/doses/separate')
+  def separate_doses():
+    selected_config = request.forms.get('config') or default_config
+    config_path = config_files.get(selected_config)
+    if config_path is None:
+      response.status = 400
+      return _render_configuration_page({}, config_files, default_config,
+                                        error='Choose a configuration file from the configured list',
+                                        selected_section='doses')
+    target_path = None
+    try:
+      config_data = _read_yaml(config_path)
+      section = _dose_section_key(config_data)
+      dose_section = config_data.get(section) or {}
+      if not isinstance(dose_section, dict):
+        raise ValueError('The doses section must be a YAML mapping')
+      if _dose_storage_path(config_path, config_data) is not None:
+        raise ValueError('Doses already use a separate file')
+      inline_doses = {drug: deepcopy(records) for drug, records in dose_section.items()
+                      if drug != 'file'}
+      _parse_configuration_section('doses', yaml.safe_dump(inline_doses, sort_keys=False))
+      target_path = _sibling_dose_path(config_path, request.forms.get('dose_file_name', ''))
+      _write_new_yaml(target_path, inline_doses)
+      config_data[section] = {'file': target_path.name}
+      try:
+        _write_yaml_with_backup(config_path, config_data)
+      except BaseException:
+        target_path.unlink(missing_ok=True)
+        raise
+    except (ValueError, OSError) as error:
+      response.status = 400 if isinstance(error, ValueError) else 500
+      return render_dose_storage_error(config_path, selected_config, error)
+
+    redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
+    return redirect(f'/configuration?{redirect_query}', code=303)
+
+  @app.post('/configuration/doses/integrate')
+  def integrate_doses():
+    selected_config = request.forms.get('config') or default_config
+    config_path = config_files.get(selected_config)
+    if config_path is None:
+      response.status = 400
+      return _render_configuration_page({}, config_files, default_config,
+                                        error='Choose a configuration file from the configured list',
+                                        selected_section='doses')
+    try:
+      config_data = _read_yaml(config_path)
+      section = _dose_section_key(config_data)
+      dose_section = config_data.get(section) or {}
+      if not isinstance(dose_section, dict):
+        raise ValueError('The doses section must be a YAML mapping')
+      source_path = _dose_storage_path(config_path, config_data)
+      if source_path is None:
+        raise ValueError('Doses are already stored in the configuration file')
+      integrated_doses = deepcopy(_unwrap_doses(_read_yaml(source_path)))
+      _parse_configuration_section('doses', yaml.safe_dump(integrated_doses, sort_keys=False))
+      for drug, records in dose_section.items():
+        if drug == 'file':
+          continue
+        if not isinstance(records, list):
+          raise ValueError(f'Doses for {drug} must be a YAML list')
+        integrated_doses.setdefault(drug, [])
+        if not isinstance(integrated_doses[drug], list):
+          raise ValueError(f'Doses for {drug} must be a YAML list')
+        integrated_doses[drug].extend(deepcopy(records))
+      _parse_configuration_section('doses', yaml.safe_dump(integrated_doses, sort_keys=False))
+      config_data[section] = integrated_doses
+      _write_yaml_with_backup(config_path, config_data)
+    except (ValueError, OSError) as error:
+      response.status = 400 if isinstance(error, ValueError) else 500
+      return render_dose_storage_error(config_path, selected_config, error)
+
+    redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
+    return redirect(f'/configuration?{redirect_query}', code=303)
+
   @app.post('/configuration/save')
   def save_configuration_section():
     selected_config = request.forms.get('config') or default_config
@@ -1503,6 +1658,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         updated_section = _parse_drug_form(request.forms)
       elif SECTION_ALIASES.get(section) == 'model':
         updated_section = _parse_model_form(request.forms)
+      elif SECTION_ALIASES.get(section) == 'doses':
+        raise ValueError('Use the dose storage controls to move doses between files')
       else:
         updated_section = _parse_configuration_section(section, section_yaml)
       if updated_section is None:

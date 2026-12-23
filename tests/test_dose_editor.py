@@ -10,7 +10,7 @@ from wsgiref.util import setup_testing_defaults
 import yaml
 
 from parser.yaml_parser import YAMLparser
-from webGUI.dose_editor import _available_drug_names, create_app
+from webGUI.dose_editor import DoseStore, _available_drug_names, create_app
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -640,6 +640,107 @@ model:
     saved_page = self.request(location)
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved_page['body'])
     self.assertIn('Configuration section saved.', saved_page['body'])
+
+  def test_inline_doses_are_hidden_and_can_be_moved_to_a_sibling_file(self):
+    page = self.request('/configuration?section=doses')
+    dose_panel = page['body'].split('id="configuration-panel-4"', 1)[1].split(
+      'id="configuration-panel-5"', 1)[0]
+
+    self.assertEqual(page['status'], 200)
+    self.assertNotIn('2026-12-21', dose_panel)
+    self.assertIn('name="dose_file_name"', dose_panel)
+    self.assertIn('Move doses to separate file', dose_panel)
+
+    original_config = self.config_path.read_text(encoding='utf-8')
+    moved = self.request('/configuration/doses/separate', 'POST', {
+      'config': 'config.yaml',
+      'dose_file_name': 'history.yaml',
+    })
+
+    self.assertEqual(moved['status'], 303)
+    updated = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    self.assertEqual(updated['doses'], {'file': 'history.yaml'})
+    self.assertEqual(DoseStore(self.config_path).doses['hc'], [{
+      'date': '2026-12-21', 'time': '08:00', 'dose': 10.0,
+      'repeat': {'unit': 'day', 'value': 1, 'count': 2},
+    }])
+    backups = list(self.directory.glob('config.yaml.backup-*'))
+    self.assertEqual(len(backups), 1)
+    self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
+
+  def test_external_doses_can_be_reintegrated_into_configuration(self):
+    external_path = self.directory / 'history.yaml'
+    external_path.write_text('''hc:
+  - {date: 2026-12-20, time: 8:00, dose: 5}
+''', encoding='utf-8')
+    config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    config['doses'] = {
+      'file': 'history.yaml',
+      'hc': [{'date': '2026-12-21', 'time': '8:00', 'dose': 10}],
+    }
+    self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    page = self.request('/configuration?section=doses')
+    dose_panel = page['body'].split('id="configuration-panel-4"', 1)[1].split(
+      'id="configuration-panel-5"', 1)[0]
+
+    self.assertIn('Reintegrate doses into configuration', dose_panel)
+    self.assertNotIn('2026-12-20', dose_panel)
+
+    integrated = self.request('/configuration/doses/integrate', 'POST', {
+      'config': 'config.yaml',
+    })
+
+    self.assertEqual(integrated['status'], 303)
+    updated = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    self.assertEqual(DoseStore(self.config_path).doses['hc'], [
+      {'date': '2026-12-20', 'time': '08:00', 'dose': 5.0},
+      {'date': '2026-12-21', 'time': '08:00', 'dose': 10.0},
+    ])
+    self.assertTrue(external_path.exists())
+    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+
+  def test_implicit_sibling_dose_file_can_be_reintegrated(self):
+    config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    config.pop('doses')
+    self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    external_path = self.directory / 'config.doses.yaml'
+    external_path.write_text('''hc:
+  - {date: 2026-12-20, time: 8:00, dose: 5}
+''', encoding='utf-8')
+
+    page = self.request('/configuration?section=doses')
+    dose_panel = page['body'].split('id="configuration-panel-4"', 1)[1].split(
+      'id="configuration-panel-5"', 1)[0]
+    self.assertIn('Reintegrate doses into configuration', dose_panel)
+
+    integrated = self.request('/configuration/doses/integrate', 'POST', {
+      'config': 'config.yaml',
+    })
+
+    self.assertEqual(integrated['status'], 303)
+    self.assertEqual(DoseStore(self.config_path).doses['hc'], [
+      {'date': '2026-12-20', 'time': '08:00', 'dose': 5.0},
+    ])
+    self.assertTrue(external_path.exists())
+
+  def test_separating_doses_rejects_paths_and_existing_files(self):
+    nested_directory = self.directory / 'nested'
+    nested_directory.mkdir()
+    nested_config_path = nested_directory / 'config.yaml'
+    nested_config_path.write_text(self.config_path.read_text(encoding='utf-8'), encoding='utf-8')
+    self.set_app(create_app(nested_config_path))
+    original_config = nested_config_path.read_text(encoding='utf-8')
+    for filename in ('../outside.yaml', 'existing.yaml'):
+      if filename == 'existing.yaml':
+        (nested_directory / filename).write_text('not replaced', encoding='utf-8')
+      rejected = self.request('/configuration/doses/separate', 'POST', {
+        'config': 'config.yaml',
+        'dose_file_name': filename,
+      })
+      self.assertEqual(rejected['status'], 400)
+      self.assertEqual(nested_config_path.read_text(encoding='utf-8'), original_config)
+      self.assertEqual(list(nested_directory.glob('config.yaml.backup-*')), [])
+    self.assertFalse((self.directory / 'outside.yaml').exists())
 
   def test_model_section_has_structured_fields(self):
     page = self.request('/configuration?section=model')
