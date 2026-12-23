@@ -134,7 +134,9 @@ class BodyModel:
       data = [data_in]
     else:
       data = data_in
+    assert isinstance(data, list)
     for d in data:
+      assert isinstance(d, LabData)
       self.labs_list.append(d)
 
   def calculate_timeline(self, until: date):
@@ -247,10 +249,11 @@ class BodyModel:
         self.lab_levels[d] = []
         self.lab_events[d] = []
 
-    # print(f"events: {self.events}")
-    for d, val in lab_data.labs.items():
-      for x in range(len(self.events) + 1):
-        self.lab_events[d].append([])
+      # print(f"events: {self.events}")
+      for d, val in lab_data.labs.items():
+        for x in range(len(self.events) + 1):
+          self.lab_events[d].append([])
+
     for lab_data in self.labs_list:
       confidence = lab_data.confidence
       for d, val in lab_data.labs.items():
@@ -387,13 +390,12 @@ class BodyModel:
               lambda x: x[0] * x[1][0] + x[1][1] * stddev_multiplier,
               zip(timeline, factor_timeline)))
 
-        statistics_data: List[Tuple[Sequence[int], List[float], int]]
+        statistics_data: List[Tuple[Tuple[int, int, int], List[float], int]]
         statistics_data = [(steps, list_avg, i) for i in range(3)]
         with mp_ctx.Pool(3) as mp_pool:
           statistics_results = mp_pool.map(calculate_running_statistics, statistics_data)
 
         running_average, running_std_dev = tuple(map(list, list(zip(*statistics_results))))
-
         self.running_average[drug_name] = tuple(map(np.array, running_average))
         self.running_stddev[drug_name]  = tuple(map(np.array, running_std_dev))
 

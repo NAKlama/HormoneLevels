@@ -7,7 +7,7 @@ from .metylphenidate import Methylphenidate
 from .lisdex import Lisdexamphetamine, Dexamphetamine
 from .cyproterone_acetate import CyproteroneAcetate
 from .glucocorticoids import *
-from typing import Optional
+from typing import Optional, List
 
 
 def drug_db(drug_string: str) -> Optional[type]:
@@ -15,7 +15,7 @@ def drug_db(drug_string: str) -> Optional[type]:
     return Estradiol
   if drug_string.lower() in ["estradiol gel", "estrogel", "gynokadin"]:
     return EstradiolGel
-  if drug_string.lower() in ["estradiolvalerate", "estradiol ealerate", "ev"]:
+  if drug_string.lower() in ["estradiolvalerate", "estradiol valerate", "ev"]:
     return EstradiolValerate
   if drug_string.lower() in ["estradiolcypionate", "estradiol cypionate", "ecyp", "ecy", "ec"]:
     return EstradiolCypionate
@@ -49,3 +49,24 @@ def drug_db(drug_string: str) -> Optional[type]:
   if drug_string.lower() in ["glucocorticoid", "glucocorticoids"]:
     return Glucocorticoid
   return None
+
+def available_drugs() -> List[str]:
+  return [
+    Estradiol.name,
+    EstradiolGel.name,
+    EstradiolValerate.name,
+    EstradiolCypionate.name,
+    Methylphenidate.name,
+    Dexamphetamine.name,
+    Lisdexamphetamine.name,
+    CyproteroneAcetate.name,
+    Testosterone.name,
+    TestosteroneCypionate.name,
+    Hydrocortisone.name,
+    HydrocortisoneRef.name,
+    Prednisolone.name,
+    Methylprednisolone.name,
+    Betamethasone.name,
+    Prednisone.name,
+    Glucocorticoid.name,
+  ]
