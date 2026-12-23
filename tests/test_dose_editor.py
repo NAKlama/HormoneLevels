@@ -307,6 +307,10 @@ doses:
     self.assertEqual(saved_config['model']['start_date'].isoformat(), '2026-12-01')
     self.assertEqual(len(saved_config['doses']['dex']), 2)
     self.assertFalse(self.output_path.exists())
+    backups = list(self.directory.glob('inline.yaml.backup-*'))
+    self.assertEqual(len(backups), 1)
+    with backups[0].open(encoding='utf-8') as backup_file:
+      self.assertEqual(yaml.safe_load(backup_file)['doses']['dex'][0]['dose'], 5)
 
   def test_selected_config_uses_its_configured_dose_file(self):
     external_config = self.directory / 'external.yaml'
@@ -342,6 +346,10 @@ doses:
       saved_doses = yaml.safe_load(doses_file)
     self.assertEqual(len(saved_doses['hc']), 2)
     self.assertFalse(self.output_path.exists())
+    backups = list(self.directory.glob('external-doses.yaml.backup-*'))
+    self.assertEqual(len(backups), 1)
+    with backups[0].open(encoding='utf-8') as backup_file:
+      self.assertEqual(len(yaml.safe_load(backup_file)['hc']), 1)
 
   def test_dashboard_has_page_menu_and_displays_generated_charts(self):
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
@@ -377,6 +385,51 @@ model:
     self.assertIn('Contents of <strong>inline.yaml</strong>', page['body'])
     self.assertIn('Dexamphetamine', page['body'])
     self.assertIn('<option value="inline.yaml" selected>', page['body'])
+
+  def test_configuration_sections_can_be_edited_and_backed_up(self):
+    original_config = self.config_path.read_text(encoding='utf-8')
+    page = self.request('/configuration')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('name="section_yaml"', page['body'])
+    self.assertIn('Configuration sections', page['body'])
+    for label in ('Drugs', 'Model', 'Graph', 'Labs', 'Doses', 'Print estimates'):
+      self.assertIn(f'<h2>{label}</h2>', page['body'])
+
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'drugs',
+      'section_yaml': '''hc:
+  name: Updated Hydrocortisone
+  factor: 1
+pred:
+  name: Prednisolone
+  factor: 1.8
+''',
+    })
+
+    self.assertEqual(saved['status'], 303)
+    with self.config_path.open(encoding='utf-8') as config_file:
+      updated = yaml.safe_load(config_file)
+    self.assertEqual(updated['drugs']['hc']['name'], 'Updated Hydrocortisone')
+    self.assertEqual(len(updated['doses']['hc']), 1)
+    backups = list(self.directory.glob('config.yaml.backup-*'))
+    self.assertEqual(len(backups), 1)
+    self.assertRegex(backups[0].name, r'config\.yaml\.backup-\d{8}T\d{6}\.\d{6}[+-]\d{4}')
+    self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
+
+  def test_invalid_configuration_section_is_not_saved_or_backed_up(self):
+    original_config = self.config_path.read_text(encoding='utf-8')
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'drugs',
+      'section_yaml': 'hc: [',
+    })
+
+    self.assertEqual(saved['status'], 400)
+    self.assertIn('Could not parse YAML', saved['body'])
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
+    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 
 
 if __name__ == '__main__':

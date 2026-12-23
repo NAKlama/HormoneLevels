@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 from typing import Any, Dict, Optional, Tuple
@@ -167,6 +168,31 @@ def _sort_doses(doses: Dict[str, list]) -> None:
     drug_doses.sort(key=lambda item: (item['date'], item['time']))
 
 
+def _write_yaml_with_backup(path: Path, data: Any) -> Optional[Path]:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  temporary_path = None
+  backup_path = None
+  try:
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent,
+                                     prefix=f'.{path.name}.', delete=False) as output:
+      temporary_path = Path(output.name)
+      yaml.safe_dump(data, output, sort_keys=False, allow_unicode=True)
+    if path.exists():
+      timestamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S.%f%z')
+      backup_path = path.with_name(f'{path.name}.backup-{timestamp}')
+      suffix = 1
+      while backup_path.exists():
+        backup_path = path.with_name(f'{path.name}.backup-{timestamp}-{suffix}')
+        suffix += 1
+      shutil.copy2(path, backup_path)
+      os.chmod(temporary_path, path.stat().st_mode)
+    os.replace(temporary_path, path)
+    return backup_path
+  finally:
+    if temporary_path is not None and temporary_path.exists():
+      temporary_path.unlink()
+
+
 class DoseStore:
   def __init__(self, config_path: Path, output_path: Optional[Path] = None):
     self.config_path = Path(config_path).expanduser().resolve()
@@ -294,17 +320,7 @@ class DoseStore:
       config = _read_yaml(self.config_path)
       config[self.dose_section] = serialized
       serialized = config
-    self.output_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path = None
-    try:
-      with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.output_path.parent,
-                                       prefix=f'.{self.output_path.name}.', delete=False) as output:
-        temporary_path = Path(output.name)
-        yaml.safe_dump(serialized, output, sort_keys=False, allow_unicode=True)
-      os.replace(temporary_path, self.output_path)
-    finally:
-      if temporary_path is not None and temporary_path.exists():
-        temporary_path.unlink()
+    _write_yaml_with_backup(self.output_path, serialized)
 
 
 def _render_layout(page: str, title: str, content: str, config_files: Dict[str, Path],
@@ -357,7 +373,9 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     th {{ background: #f2f5f8; }}
     .error {{ color: #9b1c1c; }} .success {{ color: #176b36; }} .empty {{ text-align: center; color: #687684; }}
     .output {{ overflow-wrap: anywhere; }}
-    .configuration-content {{ background: #f2f5f8; border-radius: 8px; overflow-x: auto; padding: 1rem; }}
+    .configuration-section {{ background: #f2f5f8; border-radius: 8px; margin: 1rem 0; padding: 1rem; }}
+    .section-editor {{ display: grid; gap: .75rem; }}
+    .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
     .plots {{ display: grid; gap: 1.25rem; }}
     .plots img {{ display: block; height: auto; max-width: 100%; }}
     @media (max-width: 700px) {{
@@ -509,6 +527,115 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
   return _render_layout('doses', 'Dose editor', content, config_files, selected_config)
 
 
+CONFIGURATION_SECTION_GROUPS = (
+  (('drugs', 'drug'), 'Drugs', {}),
+  (('model',), 'Model', {}),
+  (('graph', 'graphs'), 'Graph', {}),
+  (('labs', 'lab'), 'Labs', []),
+  (('doses', 'dose'), 'Doses', {}),
+  (('print_estimates', 'print-estimates'), 'Print estimates', []),
+)
+SECTION_ALIASES = {
+  alias: aliases[0]
+  for aliases, _, _ in CONFIGURATION_SECTION_GROUPS
+  for alias in aliases
+}
+
+
+def _configuration_sections(config_data: Dict[str, Any]) -> list:
+  sections = []
+  represented = set()
+  for aliases, label, default in CONFIGURATION_SECTION_GROUPS:
+    section = next((name for name in aliases if name in config_data), aliases[0])
+    represented.add(section)
+    sections.append((section, label, config_data.get(section, default)))
+  for section, value in config_data.items():
+    if section not in represented:
+      sections.append((section, str(section).replace('_', ' ').replace('-', ' ').title(), value))
+  return sections
+
+
+def _parse_configuration_section(section: str, section_yaml: str) -> Any:
+  try:
+    value = yaml.safe_load(section_yaml)
+  except yaml.YAMLError as error:
+    raise ValueError(f"Could not parse YAML for the {section} section: {error}") from error
+
+  canonical = SECTION_ALIASES.get(section)
+  if value is None:
+    if canonical in ('drugs', 'model', 'doses'):
+      raise ValueError(f"The {section} section cannot be empty")
+    return None
+
+  expected_types = {
+    'drugs': dict,
+    'model': dict,
+    'graph': dict,
+    'labs': (dict, list),
+    'doses': dict,
+    'print_estimates': list,
+  }
+  expected = expected_types.get(canonical)
+  if expected is not None and not isinstance(value, expected):
+    expected_name = 'mapping' if expected is dict else 'list'
+    if isinstance(expected, tuple):
+      expected_name = 'mapping or list'
+    raise ValueError(f"The {section} section must be a YAML {expected_name}")
+  if canonical == 'drugs':
+    if not value:
+      raise ValueError("The drugs section must contain at least one drug")
+    for key, definition in value.items():
+      if not isinstance(key, str) or not isinstance(definition, (str, dict)):
+        raise ValueError("Each drug must have a string key and a name or mapping definition")
+      if isinstance(definition, dict) and not isinstance(definition.get('name'), str):
+        raise ValueError(f"Drug {key} must have a string name")
+  elif canonical == 'model':
+    start_date = value.get('start_date', value.get('start-date'))
+    if start_date is None:
+      raise ValueError("The model section must include start_date")
+    try:
+      _parse_date(start_date)
+    except ValueError as error:
+      raise ValueError("The model start_date must use YYYY-MM-DD format") from error
+  elif canonical == 'doses':
+    for drug, records in value.items():
+      if drug != 'file' and not isinstance(records, list):
+        raise ValueError(f"Doses for {drug} must be a YAML list")
+  return value
+
+
+def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[str, Path],
+                               selected_config: str, error: Optional[str] = None,
+                               saved: bool = False,
+                               section_override: Optional[Tuple[str, str]] = None) -> str:
+  message = ''
+  if error:
+    message = f'<p class="error" role="alert">{escape(error)}</p>'
+  elif saved:
+    message = '<p class="success" role="status">Configuration section saved.</p>'
+
+  forms = []
+  for section, label, value in _configuration_sections(config_data):
+    section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
+    if section_override is not None and section_override[0] == section:
+      section_yaml = section_override[1]
+    forms.append(f'''<section class="configuration-section">
+      <h2>{escape(label)}</h2>
+      <form class="section-editor" action="/configuration/save" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="section" value="{escape(str(section), quote=True)}">
+        <label>Edit YAML for {escape(str(section))}<textarea name="section_yaml" spellcheck="false">{escape(section_yaml)}</textarea></label>
+        <button type="submit">Save {escape(label)}</button>
+      </form>
+    </section>''')
+  content = (
+    f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>. '
+    'Edit and save each section independently; existing files are backed up before replacement.</p>'
+    f'{message}<h2>Configuration sections</h2>{"".join(forms)}'
+  )
+  return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
+
+
 def _generate_plots(config_path: Path, output_directory: Path) -> Tuple[Path, ...]:
   project_root = Path(__file__).resolve().parents[1]
   if str(project_root) not in sys.path:
@@ -610,15 +737,47 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     selected_config, _ = chosen
     try:
       config_data = _read_yaml(config_files[selected_config])
-      config_text = yaml.safe_dump(config_data, sort_keys=False, allow_unicode=True)
-      content = (
-        f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>:</p>'
-        f'<pre class="configuration-content">{escape(config_text)}</pre>'
-      )
+      return _render_configuration_page(config_data, config_files, selected_config,
+                                         saved=request.query.get('saved') == '1')
     except (OSError, ValueError, yaml.YAMLError) as error:
       response.status = 500
       content = f'<h1>Configuration</h1><p class="error" role="alert">{escape(str(error))}</p>'
-    return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
+      return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
+
+  @app.post('/configuration/save')
+  def save_configuration_section():
+    selected_config = request.forms.get('config') or default_config
+    config_path = config_files.get(selected_config)
+    if config_path is None:
+      response.status = 400
+      return _render_configuration_page({}, config_files, default_config,
+                                        error='Choose a configuration file from the configured list')
+
+    section = request.forms.get('section', '')
+    section_yaml = request.forms.get('section_yaml', '')
+    try:
+      config_data = _read_yaml(config_path)
+      allowed_sections = {str(key) for key in config_data}
+      allowed_sections.update(aliases[0] for aliases, _, _ in CONFIGURATION_SECTION_GROUPS)
+      if section not in allowed_sections:
+        raise ValueError('Choose a configuration section from the displayed list')
+      updated_section = _parse_configuration_section(section, section_yaml)
+      if updated_section is None:
+        config_data.pop(section, None)
+      else:
+        config_data[section] = updated_section
+      _write_yaml_with_backup(config_path, config_data)
+    except (ValueError, OSError) as error:
+      response.status = 400 if isinstance(error, ValueError) else 500
+      try:
+        config_data = _read_yaml(config_path)
+      except (OSError, ValueError):
+        config_data = {}
+      return _render_configuration_page(config_data, config_files, selected_config,
+                                        error=str(error), section_override=(section, section_yaml))
+
+    redirect_query = urlencode({'config': selected_config, 'saved': '1'})
+    return redirect(f'/configuration?{redirect_query}', code=303)
 
   @app.get('/doses')
   def doses():
