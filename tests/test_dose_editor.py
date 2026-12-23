@@ -443,12 +443,11 @@ doses:
     self.assertIn('data-seconds="120">02:00</span>', page['body'])
     self.assertIn('class="refresh-button" type="submit" name="regenerate" value="1"', page['body'])
     self.assertIn('aria-label="Regenerate pictures" title="Regenerate pictures">', page['body'])
-    self.assertIn('.plot-controls { align-items: center;', page['body'])
-    self.assertIn('bottom: .75rem;', page['body'])
-    self.assertIn('right: .75rem;', page['body'])
+    self.assertIn('.plot-controls { align-items: center; display: flex;', page['body'])
+    self.assertIn('justify-content: flex-end; margin-top: .5rem;', page['body'])
     self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
-    self.assertLess(page['body'].index('<img class="selected-chart"'),
-                    page['body'].index('<div class="plot-controls">'))
+    self.assertIn('alt="Hormone level chart 1"></div><div class="plot-controls">', page['body'])
+    self.assertNotIn('position: absolute;', page['body'][page['body'].index('.plot-controls {'):page['body'].index('.plot-controls p {')])
     self.assertEqual(regenerated['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
 

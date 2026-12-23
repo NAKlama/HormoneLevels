@@ -394,8 +394,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
     .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
     .selected-chart {{ display: block; height: auto; max-width: 100%; }}
-    .selected-chart-container {{ display: inline-block; max-width: 100%; position: relative; }}
-    .plot-controls {{ align-items: center; background: rgb(255 255 255 / 90%); border-radius: 4px; bottom: .75rem; display: flex; gap: .5rem; padding: .35rem; position: absolute; right: .75rem; }}
+    .selected-chart-container {{ display: inline-block; max-width: 100%; }}
+    .plot-controls {{ align-items: center; display: flex; gap: .5rem; justify-content: flex-end; margin-top: .5rem; }}
     .plot-controls p {{ font-size: .75rem; margin: 0; }}
     .refresh-button {{ align-items: center; display: inline-flex; justify-content: center; padding: .4rem; }}
     .refresh-button svg {{ display: block; fill: currentColor; height: 1.15rem; width: 1.15rem; }}
@@ -834,7 +834,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '<figure><figcaption>'
           f'Chart {selected_chart}</figcaption><div class="selected-chart-container">'
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
-          f'alt="Hormone level chart {selected_chart}">'
+          f'alt="Hormone level chart {selected_chart}"></div>'
           '<div class="plot-controls">'
           '<form action="/" method="get">'
           f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
@@ -846,7 +846,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '</svg></button></form>'
           f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
           f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
-          '</div></div></figure>'
+          '</div></figure>'
           '''<script>
             const cacheCountdown = document.getElementById('plot-cache-countdown');
             if (cacheCountdown) {
