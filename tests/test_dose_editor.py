@@ -355,20 +355,30 @@ doses:
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
     chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
     chart_directory.mkdir()
-    chart = chart_directory / 'plot-1.png'
-    chart.write_bytes(b'fake image')
-    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)):
+    charts = (chart_directory / 'plot-1.png', chart_directory / 'plot-2.png')
+    charts[0].write_bytes(b'first fake image')
+    charts[1].write_bytes(b'second fake image')
+    with patch('webGUI.dose_editor._generate_plots', return_value=charts):
       page = self.request('/')
+      selected_page = self.request('/?config=config.yaml&chart=2')
 
     self.assertEqual(page['status'], 200)
     self.assertIn('<details class="menu" open>', page['body'])
     self.assertIn('href="/configuration?config=config.yaml"', page['body'])
     self.assertIn('href="/doses?config=config.yaml"', page['body'])
-    self.assertIn('<img src="/plots/', page['body'])
+    self.assertIn('<div class="chart-thumbnails" aria-label="Chart thumbnails">', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=1" aria-current="true"', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2"', page['body'])
+    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.png?v=', page['body'])
     self.assertIn('alt="Hormone level chart 1"', page['body'])
+    self.assertEqual(page['body'].count('class="selected-chart"'), 1)
+    self.assertEqual(selected_page['status'], 200)
+    self.assertIn('href="/?config=config.yaml&amp;chart=2" aria-current="true"', selected_page['body'])
+    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.png?v=', selected_page['body'])
+    self.assertNotIn('class="selected-chart" src="/plots/' + config_id + '/plot-1.png', selected_page['body'])
     image = self.request(f'/plots/{config_id}/plot-1.png')
     self.assertEqual(image['status'], 200)
-    self.assertEqual(image['body'], 'fake image')
+    self.assertEqual(image['body'], 'first fake image')
 
   def test_configuration_page_shows_selected_yaml(self):
     inline_config = self.directory / 'inline.yaml'

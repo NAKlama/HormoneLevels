@@ -376,13 +376,20 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .configuration-section {{ background: #f2f5f8; border-radius: 8px; margin: 1rem 0; padding: 1rem; }}
     .section-editor {{ display: grid; gap: .75rem; }}
     .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
-    .plots {{ display: grid; gap: 1.25rem; }}
-    .plots img {{ display: block; height: auto; max-width: 100%; }}
+    .chart-gallery {{ display: grid; gap: 1rem; grid-template-columns: 140px minmax(0, 1fr); align-items: start; }}
+    .chart-thumbnails {{ display: grid; gap: .5rem; }}
+    .chart-thumbnail {{ border: 2px solid transparent; border-radius: 4px; display: block; padding: 2px; }}
+    .chart-thumbnail[aria-current="true"] {{ border-color: #174e78; }}
+    .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
+    .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
+    .selected-chart {{ display: block; height: auto; max-width: 100%; }}
     @media (max-width: 700px) {{
       .app {{ grid-template-columns: 1fr; }}
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
       main {{ padding: 1rem; }}
       form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
+      .chart-gallery {{ grid-template-columns: 1fr; }}
+      .chart-thumbnails {{ grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }}
     }}
   </style>
 </head>
@@ -705,16 +712,33 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     try:
       plot_files = _generate_plots(config_files[selected_config], plot_directories[selected_config])
       if plot_files:
-        image_tags = []
         config_id = config_ids[selected_config]
+        try:
+          selected_index = int(request.query.get('chart', '1')) - 1
+        except ValueError:
+          selected_index = 0
+        selected_index = max(0, min(selected_index, len(plot_files) - 1))
+        thumbnail_tags = []
+        image_urls = []
         for index, plot_file in enumerate(plot_files, start=1):
           modified = plot_file.stat().st_mtime_ns
           image_url = f'/plots/{config_id}/{plot_file.name}?v={modified}'
-          image_tags.append(
-            f'<figure><figcaption>Chart {index}</figcaption>'
-            f'<img src="{escape(image_url, quote=True)}" alt="Hormone level chart {index}"></figure>'
+          image_urls.append(image_url)
+          chart_query = urlencode({'config': selected_config, 'chart': index})
+          current = ' aria-current="true"' if index - 1 == selected_index else ''
+          thumbnail_tags.append(
+            f'<a class="chart-thumbnail" href="/?{escape(chart_query, quote=True)}"{current}>'
+            f'<img src="{escape(image_url, quote=True)}" alt="Select hormone level chart {index}"></a>'
           )
-        content += f'<div class="plots">{"".join(image_tags)}</div>'
+        selected_chart = selected_index + 1
+        content += (
+          '<div class="chart-gallery">'
+          f'<div class="chart-thumbnails" aria-label="Chart thumbnails">{"".join(thumbnail_tags)}</div>'
+          f'<figure><figcaption>Chart {selected_chart}</figcaption>'
+          f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
+          f'alt="Hormone level chart {selected_chart}"></figure>'
+          '</div>'
+        )
       else:
         content += '<p>No charts are enabled in this configuration.</p>'
     except Exception as error:
