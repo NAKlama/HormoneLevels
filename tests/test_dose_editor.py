@@ -440,7 +440,15 @@ doses:
     self.assertEqual(page['status'], 200)
     self.assertIn('name="regenerate" value="1"', page['body'])
     self.assertIn('id="plot-cache-countdown"', page['body'])
-    self.assertIn('data-seconds="120">120</span>', page['body'])
+    self.assertIn('data-seconds="120">02:00</span>', page['body'])
+    self.assertIn('class="refresh-button" type="submit" name="regenerate" value="1"', page['body'])
+    self.assertIn('aria-label="Regenerate pictures" title="Regenerate pictures">', page['body'])
+    self.assertIn('.plot-controls { align-items: center;', page['body'])
+    self.assertIn('bottom: .75rem;', page['body'])
+    self.assertIn('right: .75rem;', page['body'])
+    self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
+    self.assertLess(page['body'].index('<img class="selected-chart"'),
+                    page['body'].index('<div class="plot-controls">'))
     self.assertEqual(regenerated['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
 

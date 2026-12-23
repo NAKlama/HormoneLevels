@@ -394,8 +394,11 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
     .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
     .selected-chart {{ display: block; height: auto; max-width: 100%; }}
-    .plot-controls {{ align-items: center; display: flex; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }}
-    .plot-controls p {{ margin: 0; }}
+    .selected-chart-container {{ display: inline-block; max-width: 100%; position: relative; }}
+    .plot-controls {{ align-items: center; background: rgb(255 255 255 / 90%); border-radius: 4px; bottom: .75rem; display: flex; gap: .5rem; padding: .35rem; position: absolute; right: .75rem; }}
+    .plot-controls p {{ font-size: .75rem; margin: 0; }}
+    .refresh-button {{ align-items: center; display: inline-flex; justify-content: center; padding: .4rem; }}
+    .refresh-button svg {{ display: block; fill: currentColor; height: 1.15rem; width: 1.15rem; }}
     @media (max-width: 700px) {{
       .app {{ grid-template-columns: 1fr; }}
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
@@ -810,28 +813,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           selected_index = 0
         selected_index = max(0, min(selected_index, len(plot_files) - 1))
         selected_chart = selected_index + 1
-        remaining_seconds = cached_plots_seconds_remaining(selected_config)
-        content += (
-          '<div class="plot-controls">'
-          '<form action="/" method="get">'
-          f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
-          f'<input type="hidden" name="chart" value="{selected_chart}">'
-          '<button type="submit" name="regenerate" value="1">Regenerate pictures</button>'
-          '</form>'
-          f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
-          f'data-seconds="{remaining_seconds}">{remaining_seconds}</span> seconds.</p>'
-          '</div>'
-          '''<script>
-            const cacheCountdown = document.getElementById('plot-cache-countdown');
-            if (cacheCountdown) {
-              let seconds = Number(cacheCountdown.dataset.seconds);
-              window.setInterval(() => {
-                seconds = Math.max(0, seconds - 1);
-                cacheCountdown.textContent = String(seconds);
-              }, 1000);
-            }
-          </script>'''
-        )
+        remaining_total_seconds = cached_plots_seconds_remaining(selected_config)
+        remaining_minutes, remaining_seconds = divmod(remaining_total_seconds, 60)
+        countdown = f'{remaining_minutes:02d}:{remaining_seconds:02d}'
         thumbnail_tags = []
         image_urls = []
         for index, plot_file in enumerate(plot_files, start=1):
@@ -847,9 +831,37 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         content += (
           '<div class="chart-gallery">'
           f'<div class="chart-thumbnails" aria-label="Chart thumbnails">{"".join(thumbnail_tags)}</div>'
-          f'<figure><figcaption>Chart {selected_chart}</figcaption>'
+          '<figure><figcaption>'
+          f'Chart {selected_chart}</figcaption><div class="selected-chart-container">'
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
-          f'alt="Hormone level chart {selected_chart}"></figure>'
+          f'alt="Hormone level chart {selected_chart}">'
+          '<div class="plot-controls">'
+          '<form action="/" method="get">'
+          f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
+          f'<input type="hidden" name="chart" value="{selected_chart}">'
+          '<button class="refresh-button" type="submit" name="regenerate" value="1" '
+          'aria-label="Regenerate pictures" title="Regenerate pictures">'
+          '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">'
+          '<path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.93 9h-2.02A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>'
+          '</svg></button></form>'
+          f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
+          f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
+          '</div></div></figure>'
+          '''<script>
+            const cacheCountdown = document.getElementById('plot-cache-countdown');
+            if (cacheCountdown) {
+              let seconds = Number(cacheCountdown.dataset.seconds);
+              const formatCountdown = (value) => {
+                const minutes = Math.floor(value / 60);
+                const remaining = value % 60;
+                return `${String(minutes).padStart(2, '0')}:${String(remaining).padStart(2, '0')}`;
+              };
+              window.setInterval(() => {
+                seconds = Math.max(0, seconds - 1);
+                cacheCountdown.textContent = formatCountdown(seconds);
+              }, 1000);
+            }
+          </script>'''
           '</div>'
         )
       else:
