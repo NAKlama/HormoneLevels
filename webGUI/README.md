@@ -28,7 +28,11 @@ additional top-level sections. The Drugs editor presents the entries as rows
 that can be added, edited, or deleted; each row uses a user-defined key, a drug
 name from the available-drugs list, and a positive numeric factor. Saved drug
 rows remain a YAML mapping keyed by those user-defined strings. Save a section
-to validate and update just that part of the selected configuration.
+to validate and update just that part of the selected configuration. The Model
+editor provides fields for the start date, time step, forecast horizon, and
+corrected standard deviation, along with addable/removable dated events and
+their transition durations. It saves the model keys and duration mappings
+accepted by `parser.yaml_parser.YAMLparser.parse_model`.
 
 Dose changes are written to the path declared by `doses.file` when present;
 otherwise, inline `doses` in the selected configuration are updated.

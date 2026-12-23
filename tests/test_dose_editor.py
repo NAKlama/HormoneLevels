@@ -9,6 +9,7 @@ from wsgiref.util import setup_testing_defaults
 
 import yaml
 
+from parser.yaml_parser import YAMLparser
 from webGUI.dose_editor import _available_drug_names, create_app
 
 
@@ -632,6 +633,79 @@ model:
     saved_page = self.request(location)
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved_page['body'])
     self.assertIn('Configuration section saved.', saved_page['body'])
+
+  def test_model_section_has_structured_fields(self):
+    page = self.request('/configuration?section=model')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('name="model_start_date"', page['body'])
+    self.assertIn('name="model_timedelta_value"', page['body'])
+    self.assertIn('name="model_timedelta_unit"', page['body'])
+    self.assertIn('name="model_days_into_future"', page['body'])
+    self.assertIn('name="model_corrected_std_dev"', page['body'])
+    self.assertIn('name="model_event_date"', page['body'])
+    self.assertIn('name="model_event_transition_value"', page['body'])
+    self.assertIn('id="add-model-event"', page['body'])
+    self.assertIn('id="configuration-tab-1" role="tab" aria-selected="true"', page['body'])
+
+  def test_model_section_saves_data_accepted_by_parse_model(self):
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'model',
+      'model_start_date': '2026-12-01',
+      'model_timedelta_value': '5',
+      'model_timedelta_unit': 'minutes',
+      'model_days_into_future': '7',
+      'model_corrected_std_dev': 'true',
+      'model_event_date': ['2026-12-10'],
+      'model_event_transition_value': ['2'],
+      'model_event_transition_unit': ['weeks'],
+    })
+
+    self.assertEqual(saved['status'], 303)
+    with self.config_path.open(encoding='utf-8') as config_file:
+      updated = yaml.safe_load(config_file)
+    parser = YAMLparser.__new__(YAMLparser)
+    parser.parse_model({'model': updated['model']})
+    self.assertEqual(parser.model['start_date'].isoformat(), '2026-12-01')
+    self.assertEqual(parser.model['timedelta'].total_seconds(), 300)
+    self.assertEqual(parser.model['days_into_future'], 7)
+    self.assertTrue(parser.model['corrected_std_dev'])
+    self.assertEqual(parser.model['events'][0]['event_date'].isoformat(), '2026-12-10')
+    self.assertEqual(parser.model['events'][0]['transition'].days, 14)
+    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+
+  def test_invalid_model_section_is_not_saved_or_backed_up(self):
+    original_config = self.config_path.read_text(encoding='utf-8')
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'model',
+      'model_start_date': 'not-a-date',
+      'model_timedelta_value': '0',
+      'model_timedelta_unit': 'hours',
+      'model_days_into_future': '-1',
+      'model_corrected_std_dev': 'true',
+    })
+
+    self.assertEqual(saved['status'], 400)
+    self.assertIn('Model start date must use YYYY-MM-DD format', saved['body'])
+    self.assertIn('id="configuration-tab-1" role="tab" aria-selected="true"', saved['body'])
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
+    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+
+    too_large = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'model',
+      'model_start_date': '2026-12-01',
+      'model_timedelta_value': '999999999999',
+      'model_timedelta_unit': 'weeks',
+      'model_days_into_future': '7',
+    })
+
+    self.assertEqual(too_large['status'], 400)
+    self.assertIn('Model time-step duration is too large', too_large['body'])
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
+    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 
   def test_invalid_configuration_section_is_not_saved_or_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')

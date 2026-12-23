@@ -1,6 +1,6 @@
 import argparse
 from copy import deepcopy
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from html import escape
 import hashlib
 from importlib import import_module
@@ -25,6 +25,33 @@ TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
 PLOT_CACHE_MINUTES_MAX = 1440
 CHART_SIZE_OPTIONS = (50, 75, 100)
+MODEL_TIME_UNITS = (
+  ('weeks', 'Weeks'),
+  ('days', 'Days'),
+  ('hours', 'Hours'),
+  ('minutes', 'Minutes'),
+  ('seconds', 'Seconds'),
+  ('milliseconds', 'Milliseconds'),
+  ('microseconds', 'Microseconds'),
+)
+MODEL_TIME_UNIT_ALIASES = {
+  'week': 'weeks', 'weeks': 'weeks', 'wk': 'weeks', 'w': 'weeks',
+  'day': 'days', 'days': 'days', 'd': 'days',
+  'hour': 'hours', 'hours': 'hours', 'h': 'hours',
+  'minute': 'minutes', 'minutes': 'minutes', 'min': 'minutes', 'm': 'minutes',
+  'second': 'seconds', 'seconds': 'seconds', 'sec': 'seconds', 's': 'seconds',
+  'millisecond': 'milliseconds', 'milliseconds': 'milliseconds', 'ms': 'milliseconds',
+  'microsecond': 'microseconds', 'microseconds': 'microseconds', 'us': 'microseconds', 'µs': 'microseconds',
+}
+MODEL_TIME_UNIT_MICROSECONDS = {
+  'weeks': 604800000000,
+  'days': 86400000000,
+  'hours': 3600000000,
+  'minutes': 60000000,
+  'seconds': 1000000,
+  'milliseconds': 1000,
+  'microseconds': 1,
+}
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -398,6 +425,10 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
     .drug-entries {{ display: grid; gap: .75rem; }}
     .drug-entry {{ align-items: end; background: white; border: 1px solid #d5dbe1; border-radius: 6px; display: grid; gap: .75rem; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: .75rem; }}
+    .model-fields {{ display: grid; gap: .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .model-events {{ border: 1px solid #d5dbe1; display: grid; gap: .75rem; padding: .75rem; }}
+    .model-event-entries {{ display: grid; gap: .75rem; }}
+    .model-event {{ align-items: end; background: white; border: 1px solid #d5dbe1; border-radius: 6px; display: grid; gap: .75rem; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: .75rem; }}
     .chart-gallery {{ display: grid; gap: 1rem; grid-template-columns: 140px minmax(0, 1fr); align-items: start; }}
     .chart-thumbnails {{ display: grid; gap: .5rem; }}
     .chart-thumbnail {{ border: 2px solid transparent; border-radius: 4px; display: block; padding: 2px; }}
@@ -416,6 +447,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
       main {{ padding: 1rem; }}
       form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
       .drug-entry {{ grid-template-columns: 1fr; }}
+      .model-fields, .model-event {{ grid-template-columns: 1fr; }}
       .chart-gallery {{ grid-template-columns: 1fr; }}
       .chart-thumbnails {{ grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }}
     }}
@@ -594,6 +626,236 @@ def _configuration_sections(config_data: Dict[str, Any]) -> list:
     if section not in represented:
       sections.append((section, str(section).replace('_', ' ').replace('-', ' ').title(), value))
   return sections
+
+
+def _model_time_parts(value: Any, default_value: int, default_unit: str) -> Tuple[str, str]:
+  if isinstance(value, dict):
+    raw_value = value.get('value')
+    unit = MODEL_TIME_UNIT_ALIASES.get(str(value.get('unit', '')).lower())
+    try:
+      parsed_value = int(raw_value)
+    except (TypeError, ValueError):
+      parsed_value = None
+    if not isinstance(raw_value, bool) and unit is not None and parsed_value is not None:
+      return str(parsed_value), unit
+
+  if isinstance(value, list):
+    total_microseconds = 0
+    for part in value:
+      if not isinstance(part, dict):
+        break
+      unit = MODEL_TIME_UNIT_ALIASES.get(str(part.get('unit', '')).lower())
+      raw_value = part.get('value')
+      try:
+        parsed_value = int(raw_value)
+      except (TypeError, ValueError):
+        break
+      if isinstance(raw_value, bool) or unit is None:
+        break
+      total_microseconds += parsed_value * MODEL_TIME_UNIT_MICROSECONDS[unit]
+    else:
+      for unit, _ in MODEL_TIME_UNITS:
+        unit_microseconds = MODEL_TIME_UNIT_MICROSECONDS[unit]
+        if total_microseconds % unit_microseconds == 0:
+          return str(total_microseconds // unit_microseconds), unit
+
+  return str(default_value), default_unit
+
+
+def _model_date_text(value: Any) -> str:
+  if isinstance(value, datetime):
+    return value.date().isoformat()
+  if isinstance(value, date):
+    return value.isoformat()
+  if isinstance(value, str):
+    try:
+      return _parse_date(value).isoformat()
+    except ValueError:
+      return value.strip()
+  return ''
+
+
+def _model_event_rows(model_data: Any) -> list:
+  if not isinstance(model_data, dict):
+    return []
+  events = model_data.get('events', model_data.get('event', []))
+  if isinstance(events, dict):
+    events = [events]
+  if not isinstance(events, list):
+    return []
+
+  rows = []
+  for event in events:
+    if not isinstance(event, dict):
+      continue
+    event_date = next((event[key] for key in ('start', 'date', 'start_date', 'start-date')
+                       if key in event), '')
+    transition = event.get('transition', event.get('duration', {'unit': 'days', 'value': 30}))
+    transition_value, transition_unit = _model_time_parts(transition, 30, 'days')
+    rows.append({
+      'date': _model_date_text(event_date),
+      'transition_value': transition_value,
+      'transition_unit': transition_unit,
+    })
+  return rows
+
+
+def _model_form_values(model_data: Any = None, form: Any = None) -> Dict[str, Any]:
+  if form is not None:
+    start_date = form.get('model_start_date', '').strip()
+    step_value = form.get('model_timedelta_value', '').strip()
+    step_unit = form.get('model_timedelta_unit', '')
+    days_into_future = form.get('model_days_into_future', '').strip()
+    event_dates = form.getall('model_event_date')
+    event_values = form.getall('model_event_transition_value')
+    event_units = form.getall('model_event_transition_unit')
+    row_count = max(len(event_dates), len(event_values), len(event_units))
+    events = [
+      {
+        'date': event_dates[index] if index < len(event_dates) else '',
+        'transition_value': event_values[index] if index < len(event_values) else '30',
+        'transition_unit': event_units[index] if index < len(event_units) else 'days',
+      }
+      for index in range(row_count)
+    ]
+    return {
+      'start_date': start_date,
+      'timedelta_value': step_value,
+      'timedelta_unit': step_unit,
+      'days_into_future': days_into_future,
+      'corrected_std_dev': form.get('model_corrected_std_dev') == 'true',
+      'events': events,
+    }
+
+  model_data = model_data if isinstance(model_data, dict) else {}
+  start_date = model_data.get('start_date', model_data.get('start-date', date.today()))
+  step_value, step_unit = _model_time_parts(model_data.get('timedelta'), 1, 'hours')
+  days_into_future = model_data.get('days_into_future', 90)
+  corrected_std_dev = model_data.get('corrected_std_dev', model_data.get('corrected-std-dev', False))
+  return {
+    'start_date': _model_date_text(start_date) or date.today().isoformat(),
+    'timedelta_value': step_value,
+    'timedelta_unit': step_unit,
+    'days_into_future': str(days_into_future),
+    'corrected_std_dev': corrected_std_dev is True or str(corrected_std_dev).lower() in ('true', 'yes', '1'),
+    'events': _model_event_rows(model_data),
+  }
+
+
+def _parse_model_form(form: Any) -> Dict[str, Any]:
+  values = _model_form_values(form=form)
+  try:
+    start_date = date.fromisoformat(values['start_date'])
+  except ValueError as error:
+    raise ValueError('Model start date must use YYYY-MM-DD format') from error
+
+  if values['timedelta_unit'] not in MODEL_TIME_UNIT_MICROSECONDS:
+    raise ValueError('Choose a supported model time-step unit')
+  try:
+    timedelta_value = int(values['timedelta_value'])
+  except ValueError as error:
+    raise ValueError('Model time-step value must be a positive whole number') from error
+  if timedelta_value <= 0:
+    raise ValueError('Model time-step value must be a positive whole number')
+  try:
+    timedelta(microseconds=timedelta_value * MODEL_TIME_UNIT_MICROSECONDS[values['timedelta_unit']])
+  except OverflowError as error:
+    raise ValueError('Model time-step duration is too large') from error
+
+  try:
+    days_into_future = int(values['days_into_future'])
+  except ValueError as error:
+    raise ValueError('Days into future must be a non-negative whole number') from error
+  if days_into_future < 0:
+    raise ValueError('Days into future must be a non-negative whole number')
+
+  events = []
+  for index, event in enumerate(values['events'], start=1):
+    try:
+      event_date = date.fromisoformat(event['date'])
+    except ValueError as error:
+      raise ValueError(f'Event {index} start date must use YYYY-MM-DD format') from error
+    if event['transition_unit'] not in MODEL_TIME_UNIT_MICROSECONDS:
+      raise ValueError(f'Choose a supported transition unit for event {index}')
+    try:
+      transition_value = int(event['transition_value'])
+    except ValueError as error:
+      raise ValueError(f'Event {index} transition must be a non-negative whole number') from error
+    if transition_value < 0:
+      raise ValueError(f'Event {index} transition must be a non-negative whole number')
+    try:
+      timedelta(microseconds=transition_value * MODEL_TIME_UNIT_MICROSECONDS[event['transition_unit']])
+    except OverflowError as error:
+      raise ValueError(f'Event {index} transition duration is too large') from error
+    events.append({
+      'start': event_date,
+      'transition': {'unit': event['transition_unit'], 'value': transition_value},
+    })
+
+  return {
+    'start_date': start_date,
+    'timedelta': {'unit': values['timedelta_unit'], 'value': timedelta_value},
+    'days_into_future': days_into_future,
+    'corrected_std_dev': values['corrected_std_dev'],
+    'events': events,
+  }
+
+
+def _model_time_unit_options(selected_unit: str) -> str:
+  return ''.join(
+    f'<option value="{unit}"{" selected" if selected_unit == unit else ""}>{label}</option>'
+    for unit, label in MODEL_TIME_UNITS
+  )
+
+
+def _render_model_event_row(row: Dict[str, str]) -> str:
+  transition_unit = row.get('transition_unit', 'days')
+  return f'''<div class="model-event">
+      <label>Start date<input type="date" name="model_event_date" value="{escape(row.get('date', ''), quote=True)}" required></label>
+      <label>Transition length<input type="number" name="model_event_transition_value" min="0" step="1" value="{escape(row.get('transition_value', '30'), quote=True)}" required></label>
+      <label>Transition unit<select name="model_event_transition_unit" required>{_model_time_unit_options(transition_unit)}</select></label>
+      <button type="button" class="remove-model-event">Delete event</button>
+    </div>'''
+
+
+def _render_model_editor(selected_config: str, section: str, value: Any,
+                         values_override: Optional[Dict[str, Any]] = None) -> str:
+  values = _model_form_values(value) if values_override is None else values_override
+  event_rows = ''.join(_render_model_event_row(row) for row in values['events'])
+  template_row = _render_model_event_row({
+    'date': '', 'transition_value': '30', 'transition_unit': 'days',
+  })
+  corrected_checked = ' checked' if values['corrected_std_dev'] else ''
+  return f'''<form class="section-editor model-editor" action="/configuration/save" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="section" value="{escape(section, quote=True)}">
+        <div class="model-fields">
+          <label>Start date<input type="date" name="model_start_date" value="{escape(values['start_date'], quote=True)}" required></label>
+          <label>Time-step value<input type="number" name="model_timedelta_value" min="1" step="1" value="{escape(values['timedelta_value'], quote=True)}" required></label>
+          <label>Time-step unit<select name="model_timedelta_unit" required>{_model_time_unit_options(values['timedelta_unit'])}</select></label>
+          <label>Days into future<input type="number" name="model_days_into_future" min="0" step="1" value="{escape(values['days_into_future'], quote=True)}" required></label>
+          <label class="checkbox-label">Corrected standard deviation<input type="checkbox" name="model_corrected_std_dev" value="true"{corrected_checked}></label>
+        </div>
+        <fieldset class="model-events">
+          <legend>Model events</legend>
+          <div class="model-event-entries" id="model-event-entries">{event_rows}</div>
+          <button type="button" id="add-model-event">Add event</button>
+        </fieldset>
+        <template id="model-event-template">{template_row}</template>
+        <button type="submit">Save Model</button>
+      </form>
+      <script>
+        const modelEventEntries = document.getElementById('model-event-entries');
+        const modelEventTemplate = document.getElementById('model-event-template');
+        document.getElementById('add-model-event').addEventListener('click', () => {{
+          const row = modelEventTemplate.content.firstElementChild.cloneNode(true);
+          modelEventEntries.append(row);
+          row.querySelector('input[name="model_event_date"]').focus();
+        }});
+        modelEventEntries.addEventListener('click', (event) => {{
+          if (event.target.closest('.remove-model-event')) event.target.closest('.model-event').remove();
+        }});
+      </script>'''
 
 
 def _available_drug_names() -> list:
@@ -785,7 +1047,8 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
                                saved: bool = False,
                                section_override: Optional[Tuple[str, str]] = None,
                                selected_section: Optional[str] = None,
-                               drug_rows_override: Optional[list] = None) -> str:
+                               drug_rows_override: Optional[list] = None,
+                               model_values_override: Optional[Dict[str, Any]] = None) -> str:
   message = ''
   if error:
     message = f'<p class="error" role="alert">{escape(error)}</p>'
@@ -801,6 +1064,9 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     if SECTION_ALIASES.get(str(section)) == 'drugs':
       rows_override = drug_rows_override if str(section) == selected_section else None
       section_editor = _render_drug_editor(selected_config, str(section), value, rows_override)
+    elif SECTION_ALIASES.get(str(section)) == 'model':
+      values_override = model_values_override if str(section) == selected_section else None
+      section_editor = _render_model_editor(selected_config, str(section), value, values_override)
     else:
       section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
       if section_override is not None and section_override[0] == section:
@@ -1235,6 +1501,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         raise ValueError('Choose a configuration section from the displayed list')
       if SECTION_ALIASES.get(section) == 'drugs':
         updated_section = _parse_drug_form(request.forms)
+      elif SECTION_ALIASES.get(section) == 'model':
+        updated_section = _parse_model_form(request.forms)
       else:
         updated_section = _parse_configuration_section(section, section_yaml)
       if updated_section is None:
@@ -1252,7 +1520,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                         error=str(error), section_override=(section, section_yaml),
                                         selected_section=section,
                                         drug_rows_override=_drug_form_rows(request.forms)
-                                        if SECTION_ALIASES.get(section) == 'drugs' else None)
+                                        if SECTION_ALIASES.get(section) == 'drugs' else None,
+                                        model_values_override=_model_form_values(form=request.forms)
+                                        if SECTION_ALIASES.get(section) == 'model' else None)
 
     redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
     return redirect(f'/configuration?{redirect_query}', code=303)
