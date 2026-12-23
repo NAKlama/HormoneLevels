@@ -36,6 +36,7 @@ def drug_db(drug_string: str) -> Optional[type]:
   if drug_string.lower() in ["hydrocortisone_ref", "hydrocortisone_reference",
                              "hydrocortisone-ref", "hydrocortisone-reference",
                              "hydrocortisone ref", "hydrocortisone reference",
+                             "hydrocortisone (reference)",
                              ]:
     return HydrocortisoneRef
   if drug_string.lower() in ["prednisolone", "prednisolon"]:
