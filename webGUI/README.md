@@ -22,10 +22,13 @@ configurations. Saving a dose clears that configuration's chart cache and
 refreshes existing charts immediately; charts that have not yet been generated
 are created the next time its Overview is opened.
 
-Configuration provides a separate YAML editor for each recognized section
+Configuration provides a separate editor for each recognized section
 (`drugs`, `model`, `graph`, `labs`, `doses`, and `print_estimates`) and any
-additional top-level sections. Save a section to validate and update just that
-part of the selected configuration.
+additional top-level sections. The Drugs editor presents the entries as rows
+that can be added, edited, or deleted; each row uses a user-defined key, a drug
+name from the available-drugs list, and a positive numeric factor. Saved drug
+rows remain a YAML mapping keyed by those user-defined strings. Save a section
+to validate and update just that part of the selected configuration.
 
 Dose changes are written to the path declared by `doses.file` when present;
 otherwise, inline `doses` in the selected configuration are updated.

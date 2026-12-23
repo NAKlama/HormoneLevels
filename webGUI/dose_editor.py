@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date, datetime, time
 from html import escape
 import hashlib
+from importlib import import_module
 import json
 import math
 import os
@@ -395,6 +396,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .configuration-tabs button[aria-selected="true"] {{ background: #dce8f1; color: #17324d; font-weight: 700; }}
     .section-editor {{ display: grid; gap: .75rem; }}
     .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
+    .drug-entries {{ display: grid; gap: .75rem; }}
+    .drug-entry {{ align-items: end; background: white; border: 1px solid #d5dbe1; border-radius: 6px; display: grid; gap: .75rem; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: .75rem; }}
     .chart-gallery {{ display: grid; gap: 1rem; grid-template-columns: 140px minmax(0, 1fr); align-items: start; }}
     .chart-thumbnails {{ display: grid; gap: .5rem; }}
     .chart-thumbnail {{ border: 2px solid transparent; border-radius: 4px; display: block; padding: 2px; }}
@@ -412,6 +415,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
       main {{ padding: 1rem; }}
       form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
+      .drug-entry {{ grid-template-columns: 1fr; }}
       .chart-gallery {{ grid-template-columns: 1fr; }}
       .chart-thumbnails {{ grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }}
     }}
@@ -592,6 +596,136 @@ def _configuration_sections(config_data: Dict[str, Any]) -> list:
   return sections
 
 
+def _available_drug_names() -> list:
+  project_root = Path(__file__).resolve().parents[1]
+  if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+  database = import_module('drugs.drug_db')
+  try:
+    return database.available_drugs()
+  except AttributeError:
+    drug_classes = [
+      getattr(database, name)
+      for name in database.available_drugs.__code__.co_names
+      if isinstance(getattr(database, name, None), type)
+    ]
+    return [drug_class().name for drug_class in drug_classes]
+
+
+def _drug_rows(drug_data: Any) -> list:
+  if not isinstance(drug_data, dict):
+    return []
+  rows = []
+  for key, definition in drug_data.items():
+    if isinstance(definition, dict):
+      name = definition.get('name', key)
+      factor = definition.get('factor', 1)
+    else:
+      name = definition
+      factor = 1
+    rows.append({'key': str(key), 'name': str(name), 'factor': str(factor)})
+  return rows
+
+
+def _drug_form_rows(form: Any) -> list:
+  keys = form.getall('drug_key')
+  names = form.getall('drug_name')
+  factors = form.getall('drug_factor')
+  row_count = max(len(keys), len(names), len(factors))
+  return [
+    {
+      'key': keys[index] if index < len(keys) else '',
+      'name': names[index] if index < len(names) else '',
+      'factor': factors[index] if index < len(factors) else '',
+    }
+    for index in range(row_count)
+  ]
+
+
+def _parse_drug_form(form: Any) -> Dict[str, Dict[str, Any]]:
+  rows = _drug_form_rows(form)
+  if not rows:
+    raise ValueError('The drugs section must contain at least one drug')
+
+  available_names = set(_available_drug_names())
+  drugs = {}
+  for row in rows:
+    key = row['key'].strip()
+    name = row['name'].strip()
+    factor_text = row['factor'].strip()
+    if not key:
+      raise ValueError('Each drug must have a user-defined key')
+    if key in drugs:
+      raise ValueError(f'Drug key {key} must be unique')
+    if name not in available_names:
+      raise ValueError('Choose a drug name from the available list')
+    try:
+      factor = float(factor_text)
+    except ValueError as error:
+      raise ValueError(f'The factor for {key} must be a positive number') from error
+    if not math.isfinite(factor) or factor <= 0:
+      raise ValueError(f'The factor for {key} must be a positive number')
+    if factor.is_integer():
+      factor = int(factor)
+    drugs[key] = {'name': name, 'factor': factor}
+  return drugs
+
+
+def _render_drug_row(row: Dict[str, str], available_names: list) -> str:
+  key = row.get('key', '')
+  name = row.get('name', '')
+  factor = row.get('factor', '1')
+  options = ['<option value="" disabled>Select a drug</option>']
+  for available_name in available_names:
+    selected = ' selected' if name == available_name else ''
+    options.append(
+      f'<option value="{escape(available_name, quote=True)}"{selected}>'
+      f'{escape(available_name)}</option>'
+    )
+  if name and name not in available_names:
+    options.append(
+      f'<option value="{escape(name, quote=True)}" selected disabled>'
+      f'Unavailable: {escape(name)}</option>'
+    )
+  elif not name:
+    options[0] = '<option value="" selected disabled>Select a drug</option>'
+  return f'''<div class="drug-entry">
+      <label>Key<input name="drug_key" value="{escape(key, quote=True)}" required></label>
+      <label>Name<select name="drug_name" required>{''.join(options)}</select></label>
+      <label>Factor<input type="number" name="drug_factor" min="0" step="any" value="{escape(factor, quote=True)}" required></label>
+      <button type="button" class="remove-drug">Delete</button>
+    </div>'''
+
+
+def _render_drug_editor(selected_config: str, section: str, value: Any,
+                        rows_override: Optional[list] = None) -> str:
+  available_names = _available_drug_names()
+  rows = _drug_rows(value) if rows_override is None else rows_override
+  rendered_rows = ''.join(_render_drug_row(row, available_names) for row in rows)
+  template_row = _render_drug_row({'key': '', 'name': '', 'factor': '1'}, available_names)
+  return f'''<form class="section-editor drug-editor" action="/configuration/save" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="section" value="{escape(section, quote=True)}">
+        <p>Each row becomes a keyed drug entry in the configuration.</p>
+        <div class="drug-entries" id="drug-entries">{rendered_rows}</div>
+        <button type="button" id="add-drug">Add drug</button>
+        <template id="drug-row-template">{template_row}</template>
+        <button type="submit">Save Drugs</button>
+      </form>
+      <script>
+        const drugEntries = document.getElementById('drug-entries');
+        const drugTemplate = document.getElementById('drug-row-template');
+        document.getElementById('add-drug').addEventListener('click', () => {{
+          const row = drugTemplate.content.firstElementChild.cloneNode(true);
+          drugEntries.append(row);
+          row.querySelector('input[name="drug_key"]').focus();
+        }});
+        drugEntries.addEventListener('click', (event) => {{
+          if (event.target.closest('.remove-drug')) event.target.closest('.drug-entry').remove();
+        }});
+      </script>'''
+
+
 def _parse_configuration_section(section: str, section_yaml: str) -> Any:
   try:
     value = yaml.safe_load(section_yaml)
@@ -622,10 +756,15 @@ def _parse_configuration_section(section: str, section_yaml: str) -> Any:
     if not value:
       raise ValueError("The drugs section must contain at least one drug")
     for key, definition in value.items():
-      if not isinstance(key, str) or not isinstance(definition, (str, dict)):
-        raise ValueError("Each drug must have a string key and a name or mapping definition")
-      if isinstance(definition, dict) and not isinstance(definition.get('name'), str):
-        raise ValueError(f"Drug {key} must have a string name")
+      if not isinstance(key, str) or not isinstance(definition, dict):
+        raise ValueError("Each drug must have a string key and a mapping definition")
+      name = definition.get('name')
+      factor = definition.get('factor')
+      if not isinstance(name, str) or name not in _available_drug_names():
+        raise ValueError('Choose a drug name from the available list')
+      if (isinstance(factor, bool) or not isinstance(factor, (int, float))
+          or not math.isfinite(factor) or factor <= 0):
+        raise ValueError(f'The factor for {key} must be a positive number')
   elif canonical == 'model':
     start_date = value.get('start_date', value.get('start-date'))
     if start_date is None:
@@ -645,7 +784,8 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
                                selected_config: str, error: Optional[str] = None,
                                saved: bool = False,
                                section_override: Optional[Tuple[str, str]] = None,
-                               selected_section: Optional[str] = None) -> str:
+                               selected_section: Optional[str] = None,
+                               drug_rows_override: Optional[list] = None) -> str:
   message = ''
   if error:
     message = f'<p class="error" role="alert">{escape(error)}</p>'
@@ -658,9 +798,19 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
   tabs = []
   panels = []
   for index, (section, label, value) in enumerate(sections):
-    section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
-    if section_override is not None and section_override[0] == section:
-      section_yaml = section_override[1]
+    if SECTION_ALIASES.get(str(section)) == 'drugs':
+      rows_override = drug_rows_override if str(section) == selected_section else None
+      section_editor = _render_drug_editor(selected_config, str(section), value, rows_override)
+    else:
+      section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
+      if section_override is not None and section_override[0] == section:
+        section_yaml = section_override[1]
+      section_editor = f'''<form class="section-editor" action="/configuration/save" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="section" value="{escape(str(section), quote=True)}">
+        <label>Edit YAML for {escape(str(section))}<textarea name="section_yaml" spellcheck="false">{escape(section_yaml)}</textarea></label>
+        <button type="submit">Save {escape(label)}</button>
+      </form>'''
     selected = index == selected_index
     selected_attr = 'true' if selected else 'false'
     hidden_attr = '' if selected else ' hidden'
@@ -673,12 +823,7 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     panels.append(f'''<section id="configuration-panel-{index}" role="tabpanel" aria-labelledby="configuration-tab-{index}"{hidden_attr}>
       <section class="configuration-section">
       <h2>{escape(label)}</h2>
-      <form class="section-editor" action="/configuration/save" method="post">
-        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
-        <input type="hidden" name="section" value="{escape(str(section), quote=True)}">
-        <label>Edit YAML for {escape(str(section))}<textarea name="section_yaml" spellcheck="false">{escape(section_yaml)}</textarea></label>
-        <button type="submit">Save {escape(label)}</button>
-      </form>
+      {section_editor}
       </section>
     </section>''')
   content = (
@@ -1088,7 +1233,10 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       allowed_sections.update(aliases[0] for aliases, _, _ in CONFIGURATION_SECTION_GROUPS)
       if section not in allowed_sections:
         raise ValueError('Choose a configuration section from the displayed list')
-      updated_section = _parse_configuration_section(section, section_yaml)
+      if SECTION_ALIASES.get(section) == 'drugs':
+        updated_section = _parse_drug_form(request.forms)
+      else:
+        updated_section = _parse_configuration_section(section, section_yaml)
       if updated_section is None:
         config_data.pop(section, None)
       else:
@@ -1102,7 +1250,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         config_data = {}
       return _render_configuration_page(config_data, config_files, selected_config,
                                         error=str(error), section_override=(section, section_yaml),
-                                        selected_section=section)
+                                        selected_section=section,
+                                        drug_rows_override=_drug_form_rows(request.forms)
+                                        if SECTION_ALIASES.get(section) == 'drugs' else None)
 
     redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
     return redirect(f'/configuration?{redirect_query}', code=303)

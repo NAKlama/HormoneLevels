@@ -9,7 +9,7 @@ from wsgiref.util import setup_testing_defaults
 
 import yaml
 
-from webGUI.dose_editor import create_app
+from webGUI.dose_editor import _available_drug_names, create_app
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -46,7 +46,7 @@ doses:
 
   def request(self, path='/', method='GET', form=None):
     parsed = urlsplit(path)
-    body = urlencode(form or {}).encode('utf-8')
+    body = urlencode(form or {}, doseq=True).encode('utf-8')
     environ = {}
     setup_testing_defaults(environ)
     environ.update({
@@ -565,7 +565,7 @@ doses:
   def test_configuration_page_shows_selected_yaml(self):
     inline_config = self.directory / 'inline.yaml'
     inline_config.write_text('''drugs:
-  dex: {name: Dexamphetamine, factor: 1}
+  dex: Dexamphetamine
 model:
   start_date: 2026-12-01
 ''', encoding='utf-8')
@@ -576,7 +576,10 @@ model:
     self.assertEqual(page['status'], 200)
     self.assertIn('Contents of <strong>inline.yaml</strong>', page['body'])
     self.assertIn('Dexamphetamine', page['body'])
+    self.assertIn('name="drug_factor" min="0" step="any" value="1"', page['body'])
     self.assertIn('<option value="inline.yaml" selected>', page['body'])
+    for name in _available_drug_names():
+      self.assertIn(f'<option value="{name}"', page['body'])
 
   def test_configuration_sections_can_be_edited_and_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
@@ -584,6 +587,12 @@ model:
 
     self.assertEqual(page['status'], 200)
     self.assertIn('name="section_yaml"', page['body'])
+    self.assertIn('name="drug_key"', page['body'])
+    self.assertIn('<select name="drug_name" required>', page['body'])
+    self.assertIn('name="drug_factor"', page['body'])
+    self.assertIn('id="add-drug"', page['body'])
+    self.assertIn('class="remove-drug"', page['body'])
+    self.assertIn("event.target.closest('.drug-entry').remove()", page['body'])
     self.assertIn('Configuration sections', page['body'])
     self.assertIn('<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">', page['body'])
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true" aria-controls="configuration-panel-0" tabindex="0">Drugs</button>', page['body'])
@@ -599,13 +608,9 @@ model:
     saved = self.request('/configuration/save', 'POST', {
       'config': 'config.yaml',
       'section': 'drugs',
-      'section_yaml': '''hc:
-  name: Updated Hydrocortisone
-  factor: 1
-pred:
-  name: Prednisolone
-  factor: 1.8
-''',
+      'drug_key': ['hc', 'e2'],
+      'drug_name': ['Prednisolone', 'Estradiol'],
+      'drug_factor': ['2.4', '0.5'],
     })
 
     self.assertEqual(saved['status'], 303)
@@ -615,7 +620,10 @@ pred:
     self.assertEqual(redirect_url.query, 'config=config.yaml&saved=1&section=drugs')
     with self.config_path.open(encoding='utf-8') as config_file:
       updated = yaml.safe_load(config_file)
-    self.assertEqual(updated['drugs']['hc']['name'], 'Updated Hydrocortisone')
+    self.assertEqual(updated['drugs'], {
+      'hc': {'name': 'Prednisolone', 'factor': 2.4},
+      'e2': {'name': 'Estradiol', 'factor': 0.5},
+    })
     self.assertEqual(len(updated['doses']['hc']), 1)
     backups = list(self.directory.glob('config.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
@@ -630,14 +638,44 @@ pred:
     saved = self.request('/configuration/save', 'POST', {
       'config': 'config.yaml',
       'section': 'drugs',
-      'section_yaml': 'hc: [',
+      'drug_key': ['hc'],
+      'drug_name': ['Not a drug'],
+      'drug_factor': ['0'],
     })
 
     self.assertEqual(saved['status'], 400)
-    self.assertIn('Could not parse YAML', saved['body'])
+    self.assertIn('Choose a drug name from the available list', saved['body'])
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved['body'])
     self.assertIn('id="configuration-panel-0" role="tabpanel" aria-labelledby="configuration-tab-0">', saved['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
+    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+
+  def test_invalid_drug_factors_are_rejected(self):
+    for factor in ('0', '-1', 'NaN', 'not-a-number'):
+      with self.subTest(factor=factor):
+        response = self.request('/configuration/save', 'POST', {
+          'config': 'config.yaml',
+          'section': 'drugs',
+          'drug_key': ['hc'],
+          'drug_name': ['Hydrocortisone'],
+          'drug_factor': [factor],
+        })
+
+        self.assertEqual(response['status'], 400)
+        self.assertIn('must be a positive number', response['body'])
+        self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+
+  def test_duplicate_drug_keys_are_rejected(self):
+    response = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'drugs',
+      'drug_key': ['hc', 'hc'],
+      'drug_name': ['Hydrocortisone', 'Prednisolone'],
+      'drug_factor': ['1', '1.8'],
+    })
+
+    self.assertEqual(response['status'], 400)
+    self.assertIn('must be unique', response['body'])
     self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 
 
