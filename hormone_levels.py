@@ -11,6 +11,8 @@ from parser.yaml_parser import *
 from graphing.color_list import get_color
 
 from sys import argv
+from pathlib import Path
+from typing import List, Optional
 
 
 STEP_DAYS = (5, 30, 90)
@@ -35,10 +37,15 @@ class HormoneLevels:
   xticks:             int
   start_model:        dt.datetime
 
-  def __init__(self):
+  def __init__(self, config_path: Optional[Path] = None,
+               plot_directory: Optional[Path] = None):
     # starttime = datetime.now()
 
-    self.config = YAMLparser(Path(argv[1]))
+    if config_path is None:
+      config_path = Path(argv[1])
+    self.config = YAMLparser(Path(config_path))
+    self.plot_directory = Path(plot_directory) if plot_directory is not None else None
+    self.plot_files: List[Path] = []
     self.initialize_drugs(self.config)
     self.get_std_dev_vars(self.config)
     self.model = BodyModel(self.config.model['start_date'],
@@ -202,6 +209,14 @@ class HormoneLevels:
     while self.duration > self.xticks * 20:
       self.xticks *= 2
 
+  def _next_plot_path(self) -> Optional[Path]:
+    if self.plot_directory is None:
+      return None
+    self.plot_directory.mkdir(parents=True, exist_ok=True)
+    path = self.plot_directory / f'plot-{len(self.plot_files) + 1}.png'
+    self.plot_files.append(path)
+    return path
+
   def full_plot(self) -> None:
     if not self.config.graph['deactivate_full_plot']:
       if self.config.graph['use_x_date']:
@@ -225,6 +240,7 @@ class HormoneLevels:
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
+                 output_path=self._next_plot_path(),
                  )
 
   def plots(self) -> None:
@@ -235,6 +251,9 @@ class HormoneLevels:
       else:
         past_window = self.duration - (plot['begin_day'] + self.days_into_future)
         future_window = (self.duration - self.days_into_future) + plot['end_day']
+        if dt.datetime.now().time() < dt.time(6, 00):
+          past_window = past_window - 1
+          future_window = future_window - 1
       if plot['y_window'] is not None:
         y_win = plot['y_window']
       else:
@@ -261,6 +280,7 @@ class HormoneLevels:
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
+                 output_path=self._next_plot_path(),
                  )
 
   def plot_prediction_error(self) -> None:
@@ -329,6 +349,7 @@ class HormoneLevels:
                  title="Prediction accuracy",
                  plot_markers=True,
                  plot_dates=self.config.graph['use_x_date'],
+                 output_path=self._next_plot_path(),
                  )
 
 
