@@ -2,3 +2,7 @@ configurations/*.yaml
 venv/
 .idea/
 */__pycache__
+node_modules/
+configurations/.*
+configurations/*backup*
+opencode.json
