@@ -10,6 +10,8 @@ import re
 import shutil
 import sys
 import tempfile
+from threading import Lock
+from time import monotonic
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
 
@@ -18,6 +20,7 @@ import yaml
 
 
 TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+PLOT_CACHE_SECONDS = 120
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -324,15 +327,20 @@ class DoseStore:
 
 
 def _render_layout(page: str, title: str, content: str, config_files: Dict[str, Path],
-                  selected_config: str) -> str:
+                   selected_config: str, selected_chart: Optional[str] = None) -> str:
   page_paths = {
     'home': '/',
     'configuration': '/configuration',
     'doses': '/doses',
   }
+  if selected_chart is None:
+    selected_chart = request.query.get('chart')
   nav_items = []
   for key, label in (('home', 'Overview'), ('configuration', 'Configuration'), ('doses', 'Dose editor')):
-    query = urlencode({'config': selected_config})
+    query_values = {'config': selected_config}
+    if selected_chart is not None:
+      query_values['chart'] = selected_chart
+    query = urlencode(query_values)
     href = f'{page_paths[key]}?{query}'
     active = ' aria-current="page"' if page == key else ''
     nav_items.append(f'<a href="{escape(href, quote=True)}"{active}>{label}</a>')
@@ -680,6 +688,25 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   plot_directories = {name: plot_root / config_ids[name] for name in config_files}
   app = Bottle()
   app.config['plot_tempdir'] = plot_tempdir
+  plot_cache = {}
+  plot_cache_lock = Lock()
+
+  def get_cached_plots(config_name: str) -> Tuple[Path, ...]:
+    config_path = config_files[config_name]
+    config_stat = config_path.stat()
+    config_signature = (config_stat.st_mtime_ns, config_stat.st_size)
+    now = monotonic()
+    with plot_cache_lock:
+      cached = plot_cache.get(config_name)
+      if cached is not None:
+        cached_at, cached_signature, plot_files = cached
+        if (cached_signature == config_signature and now - cached_at < PLOT_CACHE_SECONDS
+            and all(plot_file.is_file() for plot_file in plot_files)):
+          return plot_files
+
+      plot_files = _generate_plots(config_path, plot_directories[config_name])
+      plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+      return plot_files
 
   def get_store(config_name: Optional[str]) -> DoseStore:
     if not config_name:
@@ -709,8 +736,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return chosen
     selected_config, _ = chosen
     content = f'<h1>Hormone levels</h1><p>Charts generated from <strong>{escape(selected_config)}</strong>.</p>'
+    selected_chart = None
     try:
-      plot_files = _generate_plots(config_files[selected_config], plot_directories[selected_config])
+      plot_files = get_cached_plots(selected_config)
       if plot_files:
         config_id = config_ids[selected_config]
         try:
@@ -743,7 +771,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         content += '<p>No charts are enabled in this configuration.</p>'
     except Exception as error:
       content += f'<p class="error" role="alert">Could not generate charts: {escape(str(error))}</p>'
-    return _render_layout('home', 'Hormone levels', content, config_files, selected_config)
+    chart_selection = str(selected_chart) if selected_chart is not None else None
+    return _render_layout('home', 'Hormone levels', content, config_files, selected_config,
+                          chart_selection)
 
   @app.get('/plots/<config_id>/<filename>')
   def serve_plot(config_id: str, filename: str):
