@@ -57,7 +57,7 @@ class YAMLplot(TypedDict):
   x_ticks:        Optional[int]
   y_window:       Optional[Tuple[float, float]]
 
-class YAMLplot_band(TypedDict):
+class YAMLplotBand(TypedDict):
   color: str
   min: float
   max: float
@@ -76,7 +76,7 @@ class YAMLgraph(TypedDict):
   deactivate_full_plot: bool
   prediction_error:     bool
   use_x_date:           bool
-  bands:                List[YAMLplot_band]
+  bands:                List[YAMLplotBand]
 
 
 class YAMLparser(object):
@@ -114,8 +114,8 @@ class YAMLparser(object):
         if isinstance(data[field], datatype):
           return data[field]
         if default is not None and print_warning:
-          print(f"WARNING: Cannot parse {field} field as {datatype}, defaulting to {default}, got: {data}")
-    return default
+          print(f"WARNING: Cannot parse {field} field as {datatype.__name__}, defaulting to {default}, got: {data}")
+    return datatype(default)
 
   @staticmethod
   def _parse_int(data: Dict[str, Any],
@@ -131,8 +131,12 @@ class YAMLparser(object):
     res = YAMLparser.__general_parser(data, field_in, float, None, False)
     if res is None:
       res = YAMLparser.__general_parser(data, field_in, int, None, False)
-      if res is not None:
-        return float(res)
+      if res is not None and isinstance(res, str):
+        try:
+          return float(res)
+        except ValueError:
+          print(f"Error: Could not parse {res} as a float while parsing {field_in}: {data}")
+          return default
       else:
         if default is not None and warn:
           print(f"WARNING: Cannot parse {field_in} field as float, defaulting to {default}, got: {data}")
@@ -150,7 +154,11 @@ class YAMLparser(object):
   def _parse_bool(data: Dict[str, Any],
                   field_in: Union[str, List[str]],
                   default: Optional[bool] = None) -> Optional[bool]:
-    return YAMLparser.__general_parser(data, field_in, bool, default)
+    try:
+      return bool(YAMLparser.__general_parser(data, field_in, bool, default))
+    except ValueError:
+      print(f"Error: Could not parse {field_in} as a bool: {data}")
+      return default
 
   @staticmethod
   def _parse_time(data: Dict[str, Any],
@@ -180,14 +188,23 @@ class YAMLparser(object):
     return default
 
   @staticmethod
-  def _parse_date(data: Dict[str, Any],
+  def __parse_date(data: Dict[str, Any],
                   field_in: Union[str, List[str]],
-                  t: Optional[Union[int, time]] = None) -> Union[date, datetime]:
+                  t: Optional[Union[int, time]] = None) -> Optional[Union[datetime, date]]:
     if not isinstance(field_in, list):
       field_in = [field_in]
     for field in field_in:
       if field in data and isinstance(data[field], datetime):
         return data[field]
+      if field in data and isinstance(data[field], str):
+        d = datetime.fromisoformat(data[field])
+        if d.hour == 0 and d.minute == 0 and d.second == 0 and t is not None:
+          if isinstance(t, int):
+            return datetime(year=d.year, month=d.month, day=d.day, hour=t)
+          else:
+            return datetime.combine(d, t)
+        else:
+          return d
       if field in data and isinstance(data[field], date):
         d = data[field]
         if t is not None:
@@ -197,16 +214,41 @@ class YAMLparser(object):
             return datetime.combine(date(year=d.year, month=d.month, day=d.day), t)
         else:
           return d
-    raise Exception(f"ERROR: Cannot parse date in {data}, searchin for {field_in}")
+    print(f"WARNING: Cannot parse date in {data}, searching for {field_in}")
+    return None
+
+  @staticmethod
+  def _parse_date(data: Dict[str, Any],
+                  field_in: Union[str, List[str]]) -> Optional[date]:
+    return YAMLparser.__parse_date(data, field_in)
+
+  @staticmethod
+  def _parse_datetime(data: Dict[str, Any],
+                      field_in: Union[str, List[str]],
+                      t: Optional[Union[int, time]] = None) -> Optional[datetime]:
+    res = YAMLparser.__parse_date(data, field_in, t)
+    if isinstance(res, datetime) or res is None:
+      return res
+    if isinstance(t, time):
+      return datetime.combine(res, t)
+    if isinstance(t, int):
+      return datetime.combine(res, time(hour=t))
+    return datetime.combine(res, time())
 
   @staticmethod
   def _parse_timedelta(data: Dict[str, Any],
                        field_in: Union[str, List[str]] = "timedelta",
-                       default: Optional[timedelta] = timedelta(hours=1)) -> timedelta:
+                       default: Optional[timedelta] = timedelta(hours=1)) -> Optional[timedelta]:
     def parser(d: Dict[str, Union[str, int]]) -> Optional[timedelta]:
       if "unit" in d and "value" in d:
         unit = d["unit"]
         val = d["value"]
+        if isinstance(val, str):
+          try:
+            val = int(val)
+          except ValueError:
+            print(f"Error: Could not parse {val} as an integer while parsing timedelta: {d}")
+            return None
         if unit in ['weeks', 'week', 'wk', 'w']:
           return timedelta(weeks=val)
         if unit in ['days', 'day', 'd']:
@@ -222,10 +264,10 @@ class YAMLparser(object):
         if unit in ['microseconds', 'microsecond', 'us', 'µs']:
           return timedelta(microseconds=val)
         return None
+      return None
 
     if not isinstance(field_in, list):
       field_in = [field_in]
-    # noinspection PyBroadException
     for field in field_in:
       try:
         if field in data:
@@ -253,11 +295,13 @@ class YAMLparser(object):
 
   @staticmethod
   def _parse_tuple(data: Dict[str, Any],
-                   field_in: Union[str, List[str]] = ("y_window", "y-window"),
+                   field_in: Optional[Union[str, List[str]]] = None,
                    length: int = 2,
                    check_type: Optional[Union[type, List[type]]] = None,
                    cast: Optional[type] = None,
                    default: Optional[Tuple] = None) -> Optional[Tuple]:
+    if field_in is None:
+      field_in = ["y_window", "y-window"]
     if not isinstance(field_in, list):
       field_in = [field_in]
     if check_type is not None and not isinstance(check_type, list):
@@ -289,9 +333,16 @@ class YAMLparser(object):
       assert isinstance(pr_est, list)
       for est in pr_est:
         hour = self._parse_int(est, 'hour', 12)
-        hour = self._parse_time(est, 'time', hour)
-        pr_est_date = self._parse_date(est, 'date', hour)
-        self.print_estimates.append(pr_est_date)
+        if hour is None:
+          hour = 0
+        hour = self._parse_time(est, 'time', time(hour=hour))
+        pr_est_date = self._parse_datetime(est, 'date', hour)
+        if pr_est_date is not None:
+          self.print_estimates.append(pr_est_date)
+        else:
+          print(f"WARNING: Cannot parse print estimate date in {est}, skipping")
+    else:
+      print(f"WARNING: Cannot parse print estimates in {raw_data}, skipping")
 
   def parse_drugs(self, raw_data: Dict[str, Any]) -> None:
     if "drugs" in raw_data:
@@ -310,26 +361,32 @@ class YAMLparser(object):
         name = self._parse_str(drug, 'name')
         if name is not None:
           factor = self._parse_float(drug, 'factor', 1.0)
+          assert factor is not None
           self.drugs[k] = YAMLdrug(name=name, factor=factor)
         else:
           raise Exception(f"ERROR: drug without a name: {drug}")
 
   def parse_model(self, raw_data: Dict[str, Any]) -> None:
     def parse_event(ev: Dict[str, Any]) -> Optional[YAMLevent]:
-      ev_date = self._parse_date(ev, ['start', 'date', 'start_date', 'start-date'], None)
-      if ev_date is None:
-        return None
+      ev_date = self._parse_date(ev, ['start', 'date', 'start_date', 'start-date'])
+      assert ev_date is not None
       ev_transition = self._parse_timedelta(ev, ['transition', 'duration'], timedelta(days=30))
+      assert ev_transition is not None
       return YAMLevent(event_date=ev_date, transition=ev_transition)
 
     if "model" in raw_data:
       assert isinstance(raw_data["model"], dict)
-      model: Dict[str, Union[str, int, date, bool, Dict[str, Union[str, int]]]] = raw_data["model"]
+      model: Dict[str, Union[str, int, date, bool, dict, list]] = raw_data["model"]
       if "start_date" in model:
         start_date = YAMLparser._parse_date(model, ['start_date', 'start-date'])
+        assert start_date is not None
         time_d = self._parse_timedelta(model)
+        if time_d is None:
+          raise Exception("ERROR: Could not parse timedelta")
         days_into_future = self._parse_int(model, 'days_into_future', 90)
-        corrected_std_dev = self._parse_bool(model, ['corrected_std_dev', 'corrected-std-dev'])
+        assert days_into_future is not None
+        corrected_std_dev = self._parse_bool(model, ['corrected_std_dev', 'corrected-std-dev'], False)
+        assert corrected_std_dev is not None
         events = None
         if "event" in model:
           events = model['event']
@@ -364,17 +421,21 @@ class YAMLparser(object):
       def get_common_parameters(plot_d: Dict[str, Union[int, str]],
                                 t_in: Optional[str],
                                 x_t_in: int,
-                                y_win: Optional[Tuple[float, float]] = None
+                                y_win_in: Optional[Tuple[float, float]] = None
                                 ) -> Tuple[Optional[str], int, Optional[Tuple[float, float]]]:
         t   = self._parse_str(plot_d, 'title', t_in)
         x_t = self._parse_int(plot_d, ['x_ticks', 'x-ticks'], x_t_in)
-        y_w = self._parse_tuple(plot_d, ['y-window', 'y_window'], 2, check_type=[float, int], default=y_win)
-        return t, x_t, y_w
+        assert x_t is not None
+        y_w = self._parse_tuple(plot_d, ['y-window', 'y_window'], 2, check_type=[float, int], default=y_win_in)
+        assert y_w is not None
+        y_win_0, y_win_1 = y_w
+        return t, x_t, (y_win_0, y_win_1)
 
       past_days = self._parse_int(plot_data, ['past_days', 'past-days', 'past'])
       start_day = self._parse_int(plot_data, ['start_day', 'start-day', 'start'])
       if past_days is not None:
         future_days   = self._parse_int(plot_data, ['future_days', 'future-days', 'future'], 14)
+        assert future_days is not None
         title, x_ticks, y_win = get_common_parameters(plot_data, None, 7)
         return YAMLplot(begin_day=past_days,
                         end_day=future_days,
@@ -384,6 +445,7 @@ class YAMLparser(object):
                         y_window=y_win)
       elif start_day is not None:
         end_day     = self._parse_int(plot_data, ['end_day', 'end-day', 'end'], start_day + 90)
+        assert end_day is not None
         title, x_ticks, y_win = get_common_parameters(plot_data, None, 7)
         return YAMLplot(begin_day=start_day,
                         end_day=end_day,
@@ -395,7 +457,7 @@ class YAMLparser(object):
         print(f"WARNING: past_days is a mandatory category, missing in entry, discarding\n\t{plot_data}")
         return None
 
-    def parse_bands(band_data: Dict[str, Union[int, float, str]]) -> Optional[YAMLplot_band]:
+    def parse_bands(band_data: Dict[str, Union[int, float, str]]) -> Optional[YAMLplotBand]:
       color   = self._parse_str(band_data, ['color', 'colour'])
       min_val = self._parse_float(band_data, 'min')
       max_val = self._parse_float(band_data, 'max')
@@ -409,12 +471,12 @@ class YAMLparser(object):
       if max_val is None:
         print(f"WARNING: band data is missing max, discarding\n\t{band_data}")
         return None
-      return YAMLplot_band(color=color, min=min_val, max=max_val, alpha=alpha)
+      return YAMLplotBand(color=color, min=min_val, max=max_val, alpha=alpha)
 
     y_window: Tuple[int, int]   = (0, 400)
     two_std_dev_in_band:  bool  = True
     plots: List[YAMLplot]       = []
-    bands: List[YAMLplot_band]  = []
+    bands: List[YAMLplotBand]  = []
     units                       = timedelta(hours=1)
     deactivate_full_plot        = False
     confidence                  = True
@@ -430,18 +492,31 @@ class YAMLparser(object):
       graph = raw_data['graphs']
     if graph is not None:
       assert(isinstance(graph, dict))
-      y_window = self._parse_tuple(graph, ["y_window", "y-window"], 2, check_type=int, default=y_window)
-      two_std_dev_in_band = self._parse_bool(graph, ['two_std_dev_in_band', 'two-std-dev-in-band'], two_std_dev_in_band)
+      y_window_raw = self._parse_tuple(graph, ["y_window", "y-window"], 2, check_type=int, default=y_window)
+      assert y_window_raw is not None
+      y_w_0, y_w_1 = y_window_raw
+      y_window = (y_w_0, y_w_1)
+      two_std_dev_in_band_raw = self._parse_bool(graph, ['two_std_dev_in_band', 'two-std-dev-in-band'], two_std_dev_in_band)
+      assert two_std_dev_in_band_raw is not None
+      two_std_dev_in_band = two_std_dev_in_band_raw
       units = self._parse_timedelta(graph, "units", units)
+      assert units is not None
       prediction_error = self._parse_bool(graph, ['prediction_error', 'prediction-error'], prediction_error)
+      assert prediction_error is not None
       deactivate_full_plot = self._parse_bool(graph,
                                               ['deactivate_full_plot', 'deactivate-full-plot'],
                                               deactivate_full_plot)
+      assert deactivate_full_plot is not None
       confidence = self._parse_bool(graph, 'confidence', confidence)
+      assert confidence is not None
       use_x_date = self._parse_bool(graph, ['use_x_date', 'use-x-date'], use_x_date)
+      assert use_x_date is not None
       x_label = self._parse_str(graph, ['x-label', 'x_label'], x_label)
+      assert x_label is not None
       y_label = self._parse_str(graph, ['y-label', 'y_label'], y_label)
+      assert y_label is not None
       x_offset = self._parse_int(graph, ['x_offset', 'x-offset'], 0)
+      assert x_offset is not None
       if "bands" in graph:
         bnds = graph["bands"]
         if isinstance(bnds, dict):
@@ -485,9 +560,13 @@ class YAMLparser(object):
       values   = {}
       if 'date' in lab_data:
         hour = self._parse_int(lab_data, 'hour', 12)
-        hour = self._parse_time(lab_data, 'time', hour)
-        lab_date = self._parse_date(lab_data, 'date', hour)
+        assert hour is not None
+        hour = self._parse_time(lab_data, 'time', time(hour=hour))
+        lab_date = self._parse_datetime(lab_data, 'date', hour)
+        if lab_date is None:
+          raise ValueError(f"Failed to parse date from lab data: {lab_data}")
         confidence = self._parse_float(lab_data, 'confidence', 1.0, False)
+        assert confidence is not None
         val = self._parse_float(lab_data, ['values', 'value'])
         if val is None:
           if 'values' in lab_data and isinstance(lab_data['values'], dict):
@@ -495,11 +574,12 @@ class YAMLparser(object):
           elif 'value' in lab_data and isinstance(lab_data['value'], dict):
             val = lab_data['values']
           if val is not None:
+            assert isinstance(val, dict)
             for k, v in val.items():
               if isinstance(k, str) and (isinstance(v, float) or isinstance(v, int)):
                 values[k] = float(v)
-              else:
-                print(f"WARNING: Expected a dict of str->float for lab values, got: {lab_data}")
+              # else:
+              #   print(f"WARNING: Expected a dict of str->float for lab values, got: {lab_data}")
           else:
             print(f"WARNING: Expected a dict of str->float for lab values, got: {lab_data}")
         else:
@@ -509,8 +589,6 @@ class YAMLparser(object):
         print(f"WARNING: Missing date field from lab data, it is mandatory, skipping entry: {lab_data}")
         return None
       if len(values) == 0:
-        return None
-      if lab_date is None:
         return None
       return YAMLlabs(date=lab_date, values=values, confidence=confidence)
     
@@ -532,27 +610,30 @@ class YAMLparser(object):
 
   def parse_doses(self, raw_data: Dict[str, Any]) -> None:
     def _parse_dose_dict(dose_dict):
-      for drug, doses in dose_dict.items():
+      for drug, d_doses in dose_dict.items():
         if drug not in self.drugs:
-          print(f"WARNING: Could not find reference {drug} in the drugs section, skipping")
+          if drug != "file":
+            print(f"WARNING: Could not find reference {drug} in the drugs section, skipping")
           continue
-        if not isinstance(doses, list):
+        if not isinstance(d_doses, list):
           print(f"WARNING: Doses must be in a list, skipping.\n"
-                f"         got: {doses[0:max(80, len(doses))]}")
+                f"         got: {d_doses[0:max(80, len(d_doses))]}")
           continue
         if drug not in self.doses:
           self.doses[drug] = []
-        for dose in doses:
+        for dose in d_doses:
           if 'date' in dose:
             hour = self._parse_int(dose, 'hour', 9)
-            hour = self._parse_time(dose, 'time', hour)
-            dose_date = self._parse_date(dose, 'date', hour)
+            assert hour is not None
+            hour = self._parse_time(dose, 'time', time(hour=hour))
+            dose_date = self._parse_datetime(dose, 'date', hour)
             if dose_date is not None:
               dose_amount = self._parse_float(dose, ['dose', 'amount'])
               if dose_amount is not None:
                 repeat = self._parse_timedelta(dose, "repeat", None)
                 if repeat is not None:
                   count = self._parse_int(dose['repeat'], 'count', 1)
+                  assert count is not None
                   for n in range(count):
                     self.doses[drug].append(YAMLdose(date=dose_date + (n * repeat), dose=dose_amount))
                 else:

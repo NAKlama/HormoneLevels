@@ -169,7 +169,7 @@ class HormoneLevels:
     return data, confidence
 
   def calculate_lab_levels(self) -> Tuple[Dict[str, Tuple[float, float, str]],
-                                          Dict[str, Tuple[List[Union[int, dt.datetime]], List[float]]]
+                                          Optional[Dict[str, Tuple[List[Union[int, dt.datetime]], List[float]]]]
                                           ]:
     avg_levels = {}
     if len(self.lab_data_list) > 0:

@@ -64,7 +64,7 @@ FACTOR_GROUPER = {
 }
 
 
-def group_sums(group_f: Callable[[Iterable, float], List[float]],
+def group_sums(group_f: Callable[[Iterable, float], Iterable[float]],
                in_list: List[float]) -> List[float]:
   return lmap(sum, group_f(in_list, 0.0))
 
@@ -99,6 +99,8 @@ class GroupSum(object):
 
   def counts_needed(self, cn: Union[int, List[int]]):
     # print(f"Sizes: {cn}")
+    if isinstance(cn, int):
+      cn = [cn]
     _, common_factors = self.__get_common_factors(map(self.__factorize, cn))
     common_factors.sort()
     self.factors = common_factors
@@ -149,6 +151,7 @@ class GroupSum(object):
     out_sum = 0.0
 
     if take_count > 0 and residual == 0 and length != this_factor:
+      assert self.groups is not None
       out_sum += self.groups[offset].getsum(take_count, item_num)
     else:
       if length > n:
@@ -172,7 +175,7 @@ class GroupSum(object):
     factors = set(flatten(map(lambda gf: list(gf.keys()), grouped_factors)))
     for f in factors:
       cnt = lmap(lambda gf: gf[f], grouped_factors)
-      min_cnt = min(cnt)
+      min_cnt = int(min(cnt))
       common_factors += [f] * min_cnt
       for rf, rf_cnt_old in zip(residual_factors, cnt):
         rf_cnt = rf_cnt_old - min_cnt

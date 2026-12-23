@@ -16,26 +16,28 @@
 import sys
 from typing import Optional, Tuple, Dict, List, Union
 
+from datetime import datetime
+
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
 import numpy as np
 
-from parser.yaml_parser import YAMLplot_band
+from parser.yaml_parser import YAMLplotBand
 
 plot_data = Union[Tuple[np.ndarray, np.ndarray, np.ndarray],
                   Tuple[np.ndarray, np.ndarray, np.ndarray, str]]
 
 
 def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
-               x_window:          Optional[Tuple[float, float]] = None,
+               x_window:          Optional[Tuple[float, float] | Tuple[datetime, datetime]] = None,
                y_window:          Optional[Tuple[float, float]] = None,
-               now:               Optional[float] = None,
+               now:               Optional[float | datetime] = None,
                # drug_order:        Optional[List[str]] = None,
-               x_ticks:           int = 7,
+               x_ticks:           Optional[int] = None,
                x_label:           Optional[str] = None,
                y_label:           Optional[str] = None,
                title:             Optional[str] = None,
-               lab_data:          Optional[Dict[str, Tuple[List[int], List[float]]]] = None,
+               lab_data:          Optional[Dict[str, Tuple[List[int | datetime], List[float]]]] = None,
                confidence_val:    Optional[float] = None,
                avg_levels:        Optional[Dict[str, Tuple[float, float, str]]] = None,
                moving_average:    Optional[Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray]]] = None,
@@ -44,10 +46,12 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                no_avg_label:      bool = True,
                plot_dates:        bool = False,
                avg_length:        Optional[Tuple[int, int, int]] = None,
-               bands:             Optional[List[YAMLplot_band]] = None,
+               bands:             Optional[List[YAMLplotBand]] = None,
                ):
   avg_colors = ["#A00000", "#006000", "#000000"]
   avg_style  = [":", "-.", "--"]
+  if x_ticks is None:
+    x_ticks = 7
   if avg_length is None:
     avg_length = (5, 30, 90)
   plt.figure(dpi=800, tight_layout=True)
