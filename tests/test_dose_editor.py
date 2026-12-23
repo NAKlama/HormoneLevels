@@ -373,6 +373,8 @@ doses:
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', page['body'])
     self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.png?v=', page['body'])
     self.assertIn('alt="Hormone level chart 1"', page['body'])
+    self.assertNotIn('<figcaption>', page['body'])
+    self.assertNotIn('Chart 1</figcaption>', page['body'])
     self.assertEqual(page['body'].count('class="selected-chart"'), 1)
     self.assertEqual(selected_page['status'], 200)
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1" aria-current="true"', selected_page['body'])
@@ -448,6 +450,7 @@ doses:
     self.assertIn('justify-content: flex-end; margin-top: .5rem;', page['body'])
     self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
     self.assertIn('alt="Hormone level chart 1"></div><div class="plot-controls">', page['body'])
+    self.assertIn('class="selected-chart-container" style="width: 100%"', page['body'])
     self.assertLess(page['body'].index('Cached pictures expire in'),
                     page['body'].index('class="refresh-button"'))
     self.assertNotIn('position: absolute;', page['body'][page['body'].index('.plot-controls {'):page['body'].index('.plot-controls p {')])
@@ -460,21 +463,25 @@ doses:
     self.assertEqual(page['status'], 200)
     self.assertIn('href="/options?config=config.yaml" aria-current="page"', page['body'])
     self.assertIn('name="cache_minutes" min="1" max="1440"', page['body'])
+    self.assertIn('<select name="chart_size">', page['body'])
+    self.assertIn('<option value="100" selected>100%</option>', page['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', page['body'])
 
     saved = self.request('/options', 'POST', {
       'config': 'config.yaml',
       'cache_minutes': '5',
       'auto_regenerate': 'on',
+      'chart_size': '50',
     })
 
     self.assertEqual(saved['status'], 303)
     settings_path = self.app.config['options_path']
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
-                     {'cache_minutes': 5, 'auto_regenerate': True})
+                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 50})
     self.set_app(create_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
+    self.assertIn('<option value="50" selected>50%</option>', persisted['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', persisted['body'])
 
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
@@ -486,6 +493,7 @@ doses:
         patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0)):
       dashboard = self.request('/')
     self.assertIn('data-seconds="300">05:00</span>', dashboard['body'])
+    self.assertIn('class="selected-chart-container" style="width: 50%"', dashboard['body'])
 
   def test_invalid_cache_lifetime_is_rejected(self):
     response = self.request('/options', 'POST', {
@@ -495,6 +503,17 @@ doses:
 
     self.assertEqual(response['status'], 400)
     self.assertIn('Cache lifetime must be a positive whole number of minutes', response['body'])
+    self.assertFalse(self.app.config['options_path'].exists())
+
+  def test_invalid_chart_size_is_rejected(self):
+    response = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '2',
+      'chart_size': '60',
+    })
+
+    self.assertEqual(response['status'], 400)
+    self.assertIn('Chart width must be 50, 75, or 100 percent', response['body'])
     self.assertFalse(self.app.config['options_path'].exists())
 
   def test_manual_expiry_waits_for_chart_selection_to_regenerate(self):

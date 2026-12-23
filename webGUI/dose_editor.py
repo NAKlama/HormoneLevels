@@ -23,6 +23,7 @@ import yaml
 TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
 PLOT_CACHE_MINUTES_MAX = 1440
+CHART_SIZE_OPTIONS = (50, 75, 100)
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -377,7 +378,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     input, select, button, .button {{ border: 1px solid #8794a2; border-radius: 4px; box-sizing: border-box; font: inherit; padding: .5rem; }}
     button, .button {{ background: #174e78; color: white; cursor: pointer; text-decoration: none; }}
     form.editor {{ background: #f2f5f8; border-radius: 8px; padding: 1rem; display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }}
-    .drug-field, .repeat-option, .repeat-fields, .form-actions {{ grid-column: 1 / -1; }}
+    .drug-field, .chart-size-field, .repeat-option, .repeat-fields, .form-actions {{ grid-column: 1 / -1; }}
     .repeat-fields {{ display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }}
     [hidden] {{ display: none !important; }}
     .checkbox-label {{ display: flex; align-items: center; gap: .5rem; }}
@@ -400,8 +401,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .chart-thumbnail[aria-current="true"] {{ border-color: #174e78; }}
     .chart-thumbnail:focus-visible {{ outline: 2px solid #174e78; outline-offset: 2px; }}
     .chart-thumbnail img {{ display: block; height: 90px; object-fit: contain; width: 100%; }}
-    .selected-chart {{ display: block; height: auto; max-width: 100%; }}
-    .selected-chart-container {{ display: inline-block; max-width: 100%; }}
+    .selected-chart {{ display: block; height: auto; max-width: 100%; width: 100%; }}
+    .selected-chart-container {{ display: block; max-width: 100%; }}
     .plot-controls {{ align-items: center; display: flex; gap: .5rem; justify-content: flex-end; margin-top: .5rem; }}
     .plot-controls p {{ font-size: .75rem; margin: 0; }}
     .refresh-button {{ align-items: center; display: inline-flex; justify-content: center; padding: .4rem; }}
@@ -750,7 +751,11 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   app.config['plot_tempdir'] = plot_tempdir
   settings_path = config_directory / '.hormone_levels_webgui.json'
   app.config['options_path'] = settings_path
-  default_settings = {'cache_minutes': PLOT_CACHE_SECONDS // 60, 'auto_regenerate': True}
+  default_settings = {
+    'cache_minutes': PLOT_CACHE_SECONDS // 60,
+    'auto_regenerate': True,
+    'chart_size': 100,
+  }
 
   def load_plot_settings() -> Dict[str, Any]:
     try:
@@ -761,11 +766,18 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return dict(default_settings)
     cache_minutes = settings.get('cache_minutes')
     auto_regenerate = settings.get('auto_regenerate')
+    chart_size = settings.get('chart_size', default_settings['chart_size'])
     if (isinstance(cache_minutes, bool) or not isinstance(cache_minutes, int)
         or not 1 <= cache_minutes <= PLOT_CACHE_MINUTES_MAX
-        or not isinstance(auto_regenerate, bool)):
+        or not isinstance(auto_regenerate, bool)
+        or isinstance(chart_size, bool) or not isinstance(chart_size, int)
+        or chart_size not in CHART_SIZE_OPTIONS):
       return dict(default_settings)
-    return {'cache_minutes': cache_minutes, 'auto_regenerate': auto_regenerate}
+    return {
+      'cache_minutes': cache_minutes,
+      'auto_regenerate': auto_regenerate,
+      'chart_size': chart_size,
+    }
 
   plot_settings = load_plot_settings()
   settings_lock = Lock()
@@ -856,17 +868,24 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   def render_options_page(selected_config: str, settings: Dict[str, Any],
                           error: Optional[str] = None, saved: bool = False,
                           cache_minutes: Optional[str] = None,
-                          auto_regenerate: Optional[bool] = None) -> str:
+                          auto_regenerate: Optional[bool] = None,
+                          chart_size: Optional[str] = None) -> str:
     if cache_minutes is None:
       cache_minutes = str(settings['cache_minutes'])
     if auto_regenerate is None:
       auto_regenerate = settings['auto_regenerate']
+    if chart_size is None:
+      chart_size = str(settings['chart_size'])
     message = ''
     if error:
       message = f'<p class="error" role="alert">{escape(error)}</p>'
     elif saved:
       message = '<p class="success" role="status">Options saved.</p>'
     checked = ' checked' if auto_regenerate else ''
+    chart_size_options = ''.join(
+      f'<option value="{size}"{" selected" if str(size) == chart_size else ""}>{size}%</option>'
+      for size in CHART_SIZE_OPTIONS
+    )
     content = f'''<h1>Options</h1>
   {message}
   <form class="editor" action="/options" method="post">
@@ -874,6 +893,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     <label class="drug-field">Cached picture lifetime (minutes)
       <input type="number" name="cache_minutes" min="1" max="{PLOT_CACHE_MINUTES_MAX}"
              step="1" value="{escape(cache_minutes, quote=True)}" required>
+    </label>
+    <label class="chart-size-field">Selected chart width
+      <select name="chart_size">{chart_size_options}</select>
     </label>
     <div class="repeat-option"><label class="checkbox-label">
       <input type="checkbox" name="auto_regenerate" value="on"{checked}>
@@ -902,25 +924,34 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  error='Choose a configuration file from the configured list')
     cache_minutes = request.forms.get('cache_minutes', '').strip()
     auto_regenerate = request.forms.get('auto_regenerate') == 'on'
+    chart_size = request.forms.get('chart_size', str(get_plot_settings()['chart_size'])).strip()
     try:
       if not re.fullmatch(r'[1-9]\d*', cache_minutes):
         raise ValueError('Cache lifetime must be a positive whole number of minutes')
       minutes_value = int(cache_minutes)
       if minutes_value > PLOT_CACHE_MINUTES_MAX:
         raise ValueError(f'Cache lifetime must not exceed {PLOT_CACHE_MINUTES_MAX} minutes')
-      settings = {'cache_minutes': minutes_value, 'auto_regenerate': auto_regenerate}
+      if chart_size not in {str(size) for size in CHART_SIZE_OPTIONS}:
+        raise ValueError('Chart width must be 50, 75, or 100 percent')
+      settings = {
+        'cache_minutes': minutes_value,
+        'auto_regenerate': auto_regenerate,
+        'chart_size': int(chart_size),
+      }
       save_plot_settings(settings)
     except ValueError as error:
       response.status = 400
       return render_options_page(selected_config, get_plot_settings(), error=str(error),
                                  cache_minutes=cache_minutes,
-                                 auto_regenerate=auto_regenerate)
+                                 auto_regenerate=auto_regenerate,
+                                 chart_size=chart_size)
     except OSError as error:
       response.status = 500
       return render_options_page(selected_config, get_plot_settings(),
                                  error=f'Could not save options: {error}',
                                  cache_minutes=cache_minutes,
-                                 auto_regenerate=auto_regenerate)
+                                 auto_regenerate=auto_regenerate,
+                                 chart_size=chart_size)
     return redirect(f'/options?{urlencode({"config": selected_config, "saved": "1"})}', code=303)
 
   @app.get('/')
@@ -964,8 +995,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         content += (
           '<div class="chart-gallery">'
           f'<div class="chart-thumbnails" aria-label="Chart thumbnails">{"".join(thumbnail_tags)}</div>'
-          '<figure><figcaption>'
-          f'Chart {selected_chart}</figcaption><div class="selected-chart-container">'
+          '<figure><div class="selected-chart-container" '
+          f'style="width: {settings["chart_size"]}%">'
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
           f'alt="Hormone level chart {selected_chart}"></div>'
           '<div class="plot-controls">'

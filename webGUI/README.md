@@ -14,12 +14,13 @@ configuration selector to choose another YAML configuration from the same
 directory as the startup configuration.
 Charts are cached for two minutes by default; Options lets you set the lifetime
 from 1 minute to 24 hours and whether the Overview automatically regenerates
-and reloads charts at expiry. With automatic regeneration off, expired charts
-remain available until selecting a chart or using the refresh button. Settings
-are saved in `.hormone_levels_webgui.json` beside the configurations. Saving a
-dose clears that configuration's chart cache and refreshes existing charts
-immediately; charts that have not yet been generated are created the next time
-its Overview is opened.
+and reloads charts at expiry. Options also lets you set the selected chart width
+to 50%, 75%, or 100% of the available space. With automatic regeneration off,
+expired charts remain available until selecting a chart or using the refresh
+button. Settings are saved in `.hormone_levels_webgui.json` beside the
+configurations. Saving a dose clears that configuration's chart cache and
+refreshes existing charts immediately; charts that have not yet been generated
+are created the next time its Overview is opened.
 
 Configuration provides a separate YAML editor for each recognized section
 (`drugs`, `model`, `graph`, `labs`, `doses`, and `print_estimates`) and any
