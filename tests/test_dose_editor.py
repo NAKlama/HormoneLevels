@@ -425,8 +425,16 @@ model:
     self.assertEqual(page['status'], 200)
     self.assertIn('name="section_yaml"', page['body'])
     self.assertIn('Configuration sections', page['body'])
+    self.assertIn('<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">', page['body'])
+    self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true" aria-controls="configuration-panel-0" tabindex="0">Drugs</button>', page['body'])
+    self.assertIn('id="configuration-panel-1" role="tabpanel" aria-labelledby="configuration-tab-1" hidden>', page['body'])
     for label in ('Drugs', 'Model', 'Graph', 'Labs', 'Doses', 'Print estimates'):
       self.assertIn(f'<h2>{label}</h2>', page['body'])
+
+    selected_section = self.request('/configuration?section=doses')
+    self.assertIn('id="configuration-tab-4" role="tab" aria-selected="true" aria-controls="configuration-panel-4" tabindex="0">Doses</button>', selected_section['body'])
+    self.assertIn('id="configuration-panel-4" role="tabpanel" aria-labelledby="configuration-tab-4">', selected_section['body'])
+    self.assertIn('id="configuration-panel-0" role="tabpanel" aria-labelledby="configuration-tab-0" hidden>', selected_section['body'])
 
     saved = self.request('/configuration/save', 'POST', {
       'config': 'config.yaml',
@@ -441,6 +449,10 @@ pred:
     })
 
     self.assertEqual(saved['status'], 303)
+    location = dict(saved['headers'])['Location']
+    redirect_url = urlsplit(location)
+    self.assertEqual(redirect_url.path, '/configuration')
+    self.assertEqual(redirect_url.query, 'config=config.yaml&saved=1&section=drugs')
     with self.config_path.open(encoding='utf-8') as config_file:
       updated = yaml.safe_load(config_file)
     self.assertEqual(updated['drugs']['hc']['name'], 'Updated Hydrocortisone')
@@ -449,6 +461,9 @@ pred:
     self.assertEqual(len(backups), 1)
     self.assertRegex(backups[0].name, r'config\.yaml\.backup-\d{8}T\d{6}\.\d{6}[+-]\d{4}')
     self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
+    saved_page = self.request(location)
+    self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved_page['body'])
+    self.assertIn('Configuration section saved.', saved_page['body'])
 
   def test_invalid_configuration_section_is_not_saved_or_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
@@ -460,6 +475,8 @@ pred:
 
     self.assertEqual(saved['status'], 400)
     self.assertIn('Could not parse YAML', saved['body'])
+    self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved['body'])
+    self.assertIn('id="configuration-panel-0" role="tabpanel" aria-labelledby="configuration-tab-0">', saved['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
     self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 

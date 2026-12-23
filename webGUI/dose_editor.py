@@ -382,6 +382,9 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .error {{ color: #9b1c1c; }} .success {{ color: #176b36; }} .empty {{ text-align: center; color: #687684; }}
     .output {{ overflow-wrap: anywhere; }}
     .configuration-section {{ background: #f2f5f8; border-radius: 8px; margin: 1rem 0; padding: 1rem; }}
+    .configuration-tabs {{ border-bottom: 1px solid #8794a2; display: flex; gap: .35rem; margin-top: 1rem; overflow-x: auto; }}
+    .configuration-tabs button {{ border-radius: 4px 4px 0 0; white-space: nowrap; }}
+    .configuration-tabs button[aria-selected="true"] {{ background: #dce8f1; color: #17324d; font-weight: 700; }}
     .section-editor {{ display: grid; gap: .75rem; }}
     .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
     .chart-gallery {{ display: grid; gap: 1rem; grid-template-columns: 140px minmax(0, 1fr); align-items: start; }}
@@ -622,19 +625,34 @@ def _parse_configuration_section(section: str, section_yaml: str) -> Any:
 def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[str, Path],
                                selected_config: str, error: Optional[str] = None,
                                saved: bool = False,
-                               section_override: Optional[Tuple[str, str]] = None) -> str:
+                               section_override: Optional[Tuple[str, str]] = None,
+                               selected_section: Optional[str] = None) -> str:
   message = ''
   if error:
     message = f'<p class="error" role="alert">{escape(error)}</p>'
   elif saved:
     message = '<p class="success" role="status">Configuration section saved.</p>'
 
-  forms = []
-  for section, label, value in _configuration_sections(config_data):
+  sections = _configuration_sections(config_data)
+  selected_index = next((index for index, (section, _, _) in enumerate(sections)
+                         if str(section) == selected_section), 0)
+  tabs = []
+  panels = []
+  for index, (section, label, value) in enumerate(sections):
     section_yaml = yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
     if section_override is not None and section_override[0] == section:
       section_yaml = section_override[1]
-    forms.append(f'''<section class="configuration-section">
+    selected = index == selected_index
+    selected_attr = 'true' if selected else 'false'
+    hidden_attr = '' if selected else ' hidden'
+    tab_index = '0' if selected else '-1'
+    tabs.append(
+      f'<button type="button" id="configuration-tab-{index}" role="tab" '
+      f'aria-selected="{selected_attr}" aria-controls="configuration-panel-{index}" '
+      f'tabindex="{tab_index}">{escape(label)}</button>'
+    )
+    panels.append(f'''<section id="configuration-panel-{index}" role="tabpanel" aria-labelledby="configuration-tab-{index}"{hidden_attr}>
+      <section class="configuration-section">
       <h2>{escape(label)}</h2>
       <form class="section-editor" action="/configuration/save" method="post">
         <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
@@ -642,11 +660,40 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
         <label>Edit YAML for {escape(str(section))}<textarea name="section_yaml" spellcheck="false">{escape(section_yaml)}</textarea></label>
         <button type="submit">Save {escape(label)}</button>
       </form>
+      </section>
     </section>''')
   content = (
     f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>. '
     'Edit and save each section independently; existing files are backed up before replacement.</p>'
-    f'{message}<h2>Configuration sections</h2>{"".join(forms)}'
+    f'{message}<h2>Configuration sections</h2>'
+    f'<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">{"".join(tabs)}</div>'
+    f'{"".join(panels)}'
+    '''<script>
+      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+      const panels = tabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls')));
+      function activateTab(index, moveFocus = false) {
+        tabs.forEach((tab, tabIndex) => {
+          const selected = tabIndex === index;
+          tab.setAttribute('aria-selected', String(selected));
+          tab.tabIndex = selected ? 0 : -1;
+          panels[tabIndex].hidden = !selected;
+        });
+        if (moveFocus) tabs[index].focus();
+      }
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activateTab(index));
+        tab.addEventListener('keydown', (event) => {
+          let nextIndex;
+          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft') nextIndex = (index + tabs.length - 1) % tabs.length;
+          else if (event.key === 'Home') nextIndex = 0;
+          else if (event.key === 'End') nextIndex = tabs.length - 1;
+          else return;
+          event.preventDefault();
+          activateTab(nextIndex, true);
+        });
+      });
+    </script>'''
   )
   return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
 
@@ -792,7 +839,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     try:
       config_data = _read_yaml(config_files[selected_config])
       return _render_configuration_page(config_data, config_files, selected_config,
-                                         saved=request.query.get('saved') == '1')
+                                         saved=request.query.get('saved') == '1',
+                                         selected_section=request.query.get('section'))
     except (OSError, ValueError, yaml.YAMLError) as error:
       response.status = 500
       content = f'<h1>Configuration</h1><p class="error" role="alert">{escape(str(error))}</p>'
@@ -828,9 +876,10 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       except (OSError, ValueError):
         config_data = {}
       return _render_configuration_page(config_data, config_files, selected_config,
-                                        error=str(error), section_override=(section, section_yaml))
+                                        error=str(error), section_override=(section, section_yaml),
+                                        selected_section=section)
 
-    redirect_query = urlencode({'config': selected_config, 'saved': '1'})
+    redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
     return redirect(f'/configuration?{redirect_query}', code=303)
 
   @app.get('/doses')
