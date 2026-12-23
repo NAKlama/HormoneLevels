@@ -113,9 +113,13 @@ class YAMLparser(object):
       if field in data:
         if isinstance(data[field], datatype):
           return data[field]
+        if datatype == float and isinstance(data[field], int):
+          return float(data[field])
         if default is not None and print_warning:
           print(f"WARNING: Cannot parse {field} field as {datatype.__name__}, defaulting to {default}, got: {data}")
-    return datatype(default)
+    if default is not None:
+      return datatype(default)
+    return None
 
   @staticmethod
   def _parse_int(data: Dict[str, Any],
@@ -168,16 +172,13 @@ class YAMLparser(object):
       field_in = [field_in]
     for field in field_in:
       if field in data:
-        # print(f"{data[field]} ({type(data[field])})")
         if isinstance(data[field], int):
           minute = data[field] % 60
           hour = data[field] // 60
           return time(hour=hour, minute=minute)
         if isinstance(data[field], str):
-          # print(data[field])
           match = time_parser.match(data[field])
           if match:
-            # print("matched time")
             return time(hour=int(match.group(1)), minute=int(match.group(2)), second=int(match.group(3)))
           else:
             match = time_parser_short.match(data[field])
@@ -341,8 +342,6 @@ class YAMLparser(object):
           self.print_estimates.append(pr_est_date)
         else:
           print(f"WARNING: Cannot parse print estimate date in {est}, skipping")
-    else:
-      print(f"WARNING: Cannot parse print estimates in {raw_data}, skipping")
 
   def parse_drugs(self, raw_data: Dict[str, Any]) -> None:
     if "drugs" in raw_data:
@@ -427,9 +426,10 @@ class YAMLparser(object):
         x_t = self._parse_int(plot_d, ['x_ticks', 'x-ticks'], x_t_in)
         assert x_t is not None
         y_w = self._parse_tuple(plot_d, ['y-window', 'y_window'], 2, check_type=[float, int], default=y_win_in)
-        assert y_w is not None
-        y_win_0, y_win_1 = y_w
-        return t, x_t, (y_win_0, y_win_1)
+        if y_w is not None:
+          y_win_0, y_win_1 = y_w
+          return t, x_t, (y_win_0, y_win_1)
+        return t, x_t, None
 
       past_days = self._parse_int(plot_data, ['past_days', 'past-days', 'past'])
       start_day = self._parse_int(plot_data, ['start_day', 'start-day', 'start'])
