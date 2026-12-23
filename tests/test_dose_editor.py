@@ -1,0 +1,383 @@
+from io import BytesIO, StringIO
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from urllib.parse import urlencode, urlsplit
+from unittest.mock import patch
+from wsgiref.util import setup_testing_defaults
+
+import yaml
+
+from webGUI.dose_editor import create_app
+
+
+class DoseEditorTest(unittest.TestCase):
+  def setUp(self):
+    self.temp_dir = tempfile.TemporaryDirectory()
+    self.directory = Path(self.temp_dir.name)
+    self.config_path = self.directory / 'config.yaml'
+    self.output_path = self.directory / 'doses.yaml'
+    self.config_path.write_text('''drugs:
+  hc:
+    name: Hydrocortisone
+    factor: 1
+  pred:
+    name: Prednisolone
+    factor: 1.8
+doses:
+  hc:
+    - date: 2026-12-21
+      time: 8:00
+      dose: 10
+      repeat: {unit: day, value: 1, count: 2}
+    ''', encoding='utf-8')
+    self.app = create_app(self.config_path, self.output_path)
+    self.apps = [self.app]
+
+  def tearDown(self):
+    for app in self.apps:
+      app.config['plot_tempdir'].cleanup()
+    self.temp_dir.cleanup()
+
+  def set_app(self, app):
+    self.app = app
+    self.apps.append(app)
+
+  def request(self, path='/', method='GET', form=None):
+    parsed = urlsplit(path)
+    body = urlencode(form or {}).encode('utf-8')
+    environ = {}
+    setup_testing_defaults(environ)
+    environ.update({
+      'REQUEST_METHOD': method,
+      'PATH_INFO': parsed.path,
+      'QUERY_STRING': parsed.query,
+      'CONTENT_LENGTH': str(len(body)),
+      'CONTENT_TYPE': 'application/x-www-form-urlencoded',
+      'wsgi.input': BytesIO(body),
+      'wsgi.errors': StringIO(),
+    })
+    result = {}
+
+    def start_response(status, headers, exc_info=None):
+      result['status'] = int(status.split()[0])
+      result['headers'] = headers
+
+    response_body = self.app(environ, start_response)
+    try:
+      result['body'] = b''.join(response_body).decode('utf-8')
+    finally:
+      close = getattr(response_body, 'close', None)
+      if close is not None:
+        close()
+    return result
+
+  def test_lists_configured_drugs_and_existing_doses(self):
+    response = self.request('/doses')
+
+    self.assertEqual(response['status'], 200)
+    self.assertIn('Hydrocortisone', response['body'])
+    self.assertIn('Prednisolone', response['body'])
+    self.assertIn('2026-12-21', response['body'])
+    self.assertIn('08:00', response['body'])
+
+  def test_add_and_edit_writes_dose_yaml(self):
+    added = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5.5',
+    })
+    self.assertEqual(added['status'], 303)
+
+    edited = self.request('/save', 'POST', {
+      'mode': 'edit',
+      'original_drug': 'hc',
+      'original_index': '0',
+      'drug': 'pred',
+      'date': '2026-12-24',
+      'time': '09:30',
+      'dose': '12.5',
+    })
+    self.assertEqual(edited['status'], 303)
+
+    with self.output_path.open(encoding='utf-8') as output:
+      saved = yaml.safe_load(output)
+    self.assertNotIn('doses', saved)
+    self.assertEqual(saved['hc'], [{
+      'date': '2026-12-23', 'time': '07:15', 'dose': 5.5,
+    }])
+    self.assertEqual(saved['pred'], [{
+      'date': '2026-12-24', 'time': '09:30', 'dose': 12.5,
+      'repeat': {'unit': 'day', 'value': 1, 'count': 2},
+    }])
+
+  def test_repeat_pattern_can_be_added_updated_and_removed(self):
+    added = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5',
+      'repeat_present': '1',
+      'repeat_enabled': 'on',
+      'repeat_unit': 'hour',
+      'repeat_value': '6',
+      'repeat_count': '4',
+    })
+    self.assertEqual(added['status'], 303)
+
+    with self.output_path.open(encoding='utf-8') as output:
+      saved = yaml.safe_load(output)
+    self.assertEqual(saved['hc'][-1]['repeat'], {
+      'unit': 'hour', 'value': 6, 'count': 4,
+    })
+
+    page = self.request('/doses?edit_drug=hc&edit_index=1')
+    self.assertIn('name="repeat_enabled" value="on" checked', page['body'])
+    self.assertIn('<option value="hour" selected>Hour</option>', page['body'])
+    self.assertIn('name="repeat_value" min="1" step="1" value="6"', page['body'])
+    self.assertIn('name="repeat_count" min="1" step="1" value="4"', page['body'])
+
+    updated = self.request('/save', 'POST', {
+      'mode': 'edit',
+      'original_drug': 'hc',
+      'original_index': '1',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5',
+      'repeat_present': '1',
+      'repeat_enabled': 'on',
+      'repeat_unit': 'minute',
+      'repeat_value': '30',
+      'repeat_count': '8',
+    })
+    self.assertEqual(updated['status'], 303)
+
+    removed = self.request('/save', 'POST', {
+      'mode': 'edit',
+      'original_drug': 'hc',
+      'original_index': '1',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5',
+      'repeat_present': '1',
+    })
+    self.assertEqual(removed['status'], 303)
+
+    with self.output_path.open(encoding='utf-8') as output:
+      saved = yaml.safe_load(output)
+    self.assertNotIn('repeat', saved['hc'][-1])
+
+  def test_repeat_form_layout_and_day_options(self):
+    response = self.request('/doses?edit_drug=hc&edit_index=0')
+    body = response['body']
+
+    self.assertIn('class="drug-field"', body)
+    self.assertLess(body.index('class="drug-field"'), body.index('name="date"'))
+    self.assertIn('<option value="day" selected>Day</option>', body)
+    self.assertIn('<option value="hour">Hour</option>', body)
+    self.assertIn('<option value="minute">Minute</option>', body)
+    self.assertIn('class="button" href="/doses?config=config.yaml">Cancel Edit</a>', body)
+    self.assertLess(body.index('name="dose"'), body.index('Cancel Edit'))
+    self.assertIn('class="form-actions"', body)
+
+  def test_invalid_repeat_pattern_is_rejected_without_writing(self):
+    response = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5',
+      'repeat_present': '1',
+      'repeat_enabled': 'on',
+      'repeat_unit': 'week',
+      'repeat_value': '0',
+      'repeat_count': 'not-a-number',
+    })
+
+    self.assertEqual(response['status'], 400)
+    self.assertIn('Repeat unit must be day, hour, or minute', response['body'])
+    self.assertFalse(self.output_path.exists())
+
+  def test_invalid_dose_is_rejected_without_writing(self):
+    response = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'not-configured',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': 'NaN',
+    })
+
+    self.assertEqual(response['status'], 400)
+    self.assertIn('Choose a drug from the configured list', response['body'])
+    self.assertFalse(self.output_path.exists())
+
+  def test_configured_output_file_can_be_created_and_reopened(self):
+    self.config_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+  pred: {name: Prednisolone, factor: 1.8}
+doses:
+  file: doses.yaml
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    saved = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5',
+    })
+    self.assertEqual(saved['status'], 303)
+
+    self.set_app(create_app(self.config_path, self.output_path))
+    reopened = self.request('/doses')
+    self.assertEqual(reopened['status'], 200)
+    self.assertIn('2026-12-23', reopened['body'])
+
+  def test_configured_file_is_selected_as_default_output(self):
+    configured_file = self.directory / 'records' / 'dose-history.yaml'
+    configured_file.parent.mkdir()
+    configured_file.write_text('''hc:
+  - date: 2026-12-20
+    time: "08:00"
+    dose: 5
+''', encoding='utf-8')
+    self.config_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+doses:
+  file: records/dose-history.yaml
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path))
+
+    page = self.request('/doses')
+    saved = self.request('/save', 'POST', {
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '5.5',
+    })
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('2026-12-20', page['body'])
+    self.assertIn(str(configured_file.resolve()), page['body'])
+    self.assertEqual(saved['status'], 303)
+    self.assertTrue(configured_file.exists())
+    self.assertFalse(self.output_path.exists())
+    with configured_file.open(encoding='utf-8') as output:
+      saved_doses = yaml.safe_load(output)
+    self.assertEqual(len(saved_doses['hc']), 2)
+
+  def test_inline_config_can_be_selected_and_updated_in_place(self):
+    inline_config = self.directory / 'inline.yaml'
+    inline_config.write_text('''drugs:
+  dex: {name: Dexamphetamine, factor: 1}
+model:
+  start_date: 2026-12-01
+doses:
+  dex:
+    - date: 2026-12-20
+      time: "08:00"
+      dose: 5
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path))
+
+    page = self.request('/doses?config=inline.yaml')
+    saved = self.request('/save', 'POST', {
+      'config': 'inline.yaml',
+      'mode': 'add',
+      'drug': 'dex',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '2.5',
+    })
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('Dexamphetamine', page['body'])
+    self.assertIn('<option value="inline.yaml" selected>', page['body'])
+    self.assertEqual(saved['status'], 303)
+    with inline_config.open(encoding='utf-8') as config_file:
+      saved_config = yaml.safe_load(config_file)
+    self.assertEqual(saved_config['model']['start_date'].isoformat(), '2026-12-01')
+    self.assertEqual(len(saved_config['doses']['dex']), 2)
+    self.assertFalse(self.output_path.exists())
+
+  def test_selected_config_uses_its_configured_dose_file(self):
+    external_config = self.directory / 'external.yaml'
+    external_doses = self.directory / 'external-doses.yaml'
+    external_config.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+doses:
+  file: external-doses.yaml
+''', encoding='utf-8')
+    external_doses.write_text('''hc:
+  - date: 2026-12-20
+    time: "08:00"
+    dose: 5
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path))
+
+    page = self.request('/doses?config=external.yaml')
+    saved = self.request('/save', 'POST', {
+      'config': 'external.yaml',
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '2.5',
+    })
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('2026-12-20', page['body'])
+    self.assertIn(str(external_doses.resolve()), page['body'])
+    self.assertNotIn('<option value="external-doses.yaml"', page['body'])
+    self.assertEqual(saved['status'], 303)
+    with external_doses.open(encoding='utf-8') as doses_file:
+      saved_doses = yaml.safe_load(doses_file)
+    self.assertEqual(len(saved_doses['hc']), 2)
+    self.assertFalse(self.output_path.exists())
+
+  def test_dashboard_has_page_menu_and_displays_generated_charts(self):
+    config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.png'
+    chart.write_bytes(b'fake image')
+    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)):
+      page = self.request('/')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('<details class="menu" open>', page['body'])
+    self.assertIn('href="/configuration?config=config.yaml"', page['body'])
+    self.assertIn('href="/doses?config=config.yaml"', page['body'])
+    self.assertIn('<img src="/plots/', page['body'])
+    self.assertIn('alt="Hormone level chart 1"', page['body'])
+    image = self.request(f'/plots/{config_id}/plot-1.png')
+    self.assertEqual(image['status'], 200)
+    self.assertEqual(image['body'], 'fake image')
+
+  def test_configuration_page_shows_selected_yaml(self):
+    inline_config = self.directory / 'inline.yaml'
+    inline_config.write_text('''drugs:
+  dex: {name: Dexamphetamine, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path))
+
+    page = self.request('/configuration?config=inline.yaml')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('Contents of <strong>inline.yaml</strong>', page['body'])
+    self.assertIn('Dexamphetamine', page['body'])
+    self.assertIn('<option value="inline.yaml" selected>', page['body'])
+
+
+if __name__ == '__main__':
+  unittest.main()

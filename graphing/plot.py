@@ -14,6 +14,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import sys
+from pathlib import Path
 from typing import Optional, Tuple, Dict, List, Union
 
 import matplotlib.pyplot as plt
@@ -45,6 +46,7 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                plot_dates:        bool = False,
                avg_length:        Optional[Tuple[int, int, int]] = None,
                bands:             Optional[List[YAMLplot_band]] = None,
+               output_path:       Optional[Union[str, Path]] = None,
                ):
   avg_colors = ["#A00000", "#006000", "#000000"]
   avg_style  = [":", "-.", "--"]
@@ -337,4 +339,8 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
   else:
     plt.ylabel(y_label)
   plt.legend(loc="upper right")
-  plt.show()
+  if output_path is None:
+    plt.show()
+  else:
+    plt.savefig(output_path, bbox_inches='tight')
+    plt.close()

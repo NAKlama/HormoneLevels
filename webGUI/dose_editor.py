@@ -1,0 +1,722 @@
+import argparse
+from copy import deepcopy
+from datetime import date, datetime, time
+from html import escape
+import hashlib
+import math
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from typing import Any, Dict, Optional, Tuple
+from urllib.parse import urlencode
+
+from bottle import Bottle, redirect, request, response, run, static_file
+import yaml
+
+
+TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+
+
+def _read_yaml(path: Path) -> Dict[str, Any]:
+  try:
+    with path.open('r', encoding='utf-8') as yaml_file:
+      data = yaml.safe_load(yaml_file)
+  except yaml.YAMLError as error:
+    raise ValueError(f"Could not parse YAML file {path}: {error}") from error
+  if data is None:
+    return {}
+  if not isinstance(data, dict):
+    raise ValueError(f"Expected a YAML mapping in {path}")
+  return data
+
+
+def _unwrap_doses(data: Dict[str, Any]) -> Dict[str, Any]:
+  if 'doses' in data:
+    data = data['doses']
+    if not isinstance(data, dict):
+      raise ValueError("The 'doses' section must be a mapping")
+  return data
+
+
+def _configured_dose_file(config_path: Path, config: Dict[str, Any]) -> Optional[Path]:
+  configured = config.get('doses', config.get('dose', {}))
+  if not isinstance(configured, dict):
+    return None
+  source_file = configured.get('file')
+  if source_file is None:
+    return None
+  if not isinstance(source_file, str):
+    raise ValueError("The 'doses.file' value must be a path")
+  path = Path(source_file).expanduser()
+  if not path.is_absolute():
+    path = config_path.parent / path
+  return path.resolve()
+
+
+def _parse_date(value: Any) -> date:
+  if isinstance(value, datetime):
+    return value.date()
+  if isinstance(value, date):
+    return value
+  if isinstance(value, str):
+    try:
+      return date.fromisoformat(value.strip())
+    except ValueError as error:
+      raise ValueError("Date must use the YYYY-MM-DD format") from error
+  raise ValueError("Date must use the YYYY-MM-DD format")
+
+
+def _parse_time(value: Any, hour: Any = None) -> time:
+  if value is None:
+    value = hour
+    if value is None:
+      value = 9
+    if isinstance(value, bool):
+      raise ValueError("Time must be a valid 24-hour time")
+    try:
+      return time(int(value), 0)
+    except (TypeError, ValueError) as error:
+      raise ValueError("Time must be a valid 24-hour time") from error
+
+  if isinstance(value, datetime):
+    return value.time().replace(tzinfo=None)
+  if isinstance(value, time):
+    return value.replace(tzinfo=None)
+  if isinstance(value, int) and not isinstance(value, bool):
+    if 24 <= value < 24 * 60:
+      return time(value // 60, value % 60)
+    try:
+      return time(value, 0)
+    except ValueError as error:
+      raise ValueError("Time must be a valid 24-hour time") from error
+  if isinstance(value, str):
+    match = TIME_PATTERN.fullmatch(value.strip())
+    if match is not None:
+      try:
+        return time(int(match.group(1)), int(match.group(2)), int(match.group(3) or 0))
+      except ValueError as error:
+        raise ValueError("Time must be a valid 24-hour time") from error
+  raise ValueError("Time must use the HH:MM format")
+
+
+def _time_string(value: time) -> str:
+  if value.second or value.microsecond:
+    return value.strftime('%H:%M:%S')
+  return value.strftime('%H:%M')
+
+
+def _positive_integer(value: Any, label: str) -> int:
+  if isinstance(value, bool):
+    raise ValueError(f"Repeat {label} must be a positive whole number")
+  if isinstance(value, int):
+    number = value
+  elif isinstance(value, str) and re.fullmatch(r"[1-9]\d*", value.strip()):
+    number = int(value.strip())
+  else:
+    raise ValueError(f"Repeat {label} must be a positive whole number")
+  if number <= 0:
+    raise ValueError(f"Repeat {label} must be a positive whole number")
+  return number
+
+
+def _normalise_repeat(record: Any) -> Dict[str, Any]:
+  if not isinstance(record, dict):
+    raise ValueError("Repeat pattern must be a mapping")
+  unit = record.get('unit')
+  if unit not in ('day', 'hour', 'minute'):
+    raise ValueError("Repeat unit must be day, hour, or minute")
+  return {
+    'unit': unit,
+    'value': _positive_integer(record.get('value'), 'interval'),
+    'count': _positive_integer(record.get('count'), 'count'),
+  }
+
+
+def _normalise_dose(record: Any) -> Dict[str, Any]:
+  if not isinstance(record, dict):
+    raise ValueError("Each dose entry must be a mapping")
+  if 'date' not in record:
+    raise ValueError("Each dose entry must include a date")
+  if 'dose' in record:
+    dose_value = record['dose']
+  else:
+    dose_value = record.get('amount')
+  if isinstance(dose_value, bool):
+    raise ValueError("Dose amount must be a non-negative number")
+  try:
+    amount = float(dose_value)
+  except (TypeError, ValueError) as error:
+    raise ValueError("Dose amount must be a non-negative number") from error
+  if not math.isfinite(amount) or amount < 0:
+    raise ValueError("Dose amount must be a non-negative number")
+
+  normalized = {
+    'date': _parse_date(record['date']).isoformat(),
+    'time': _time_string(_parse_time(record.get('time'), record.get('hour'))),
+    'dose': amount,
+  }
+  if 'repeat' in record:
+    normalized['repeat'] = _normalise_repeat(record['repeat'])
+  return normalized
+
+
+def _sort_doses(doses: Dict[str, list]) -> None:
+  for drug_doses in doses.values():
+    drug_doses.sort(key=lambda item: (item['date'], item['time']))
+
+
+class DoseStore:
+  def __init__(self, config_path: Path, output_path: Optional[Path] = None):
+    self.config_path = Path(config_path).expanduser().resolve()
+    config = _read_yaml(self.config_path)
+    configured_file = _configured_dose_file(self.config_path, config)
+    self.dose_section = 'doses' if 'doses' in config or 'dose' not in config else 'dose'
+    self.write_inline = output_path is None and configured_file is None and self.dose_section in config
+    if output_path is None:
+      output_path = self.config_path if self.write_inline else (
+        configured_file or self.config_path.with_name(f'{self.config_path.stem}.doses.yaml')
+      )
+    self.output_path = Path(output_path).expanduser().resolve()
+    if self.output_path == self.config_path and not self.write_inline:
+      raise ValueError("The dose output file must be different from the configuration file")
+
+    drug_data = config.get('drugs')
+    if not isinstance(drug_data, dict) or not drug_data:
+      raise ValueError("The configuration must contain a non-empty 'drugs' mapping")
+    self.drugs = {}
+    for key, definition in drug_data.items():
+      if not isinstance(key, str):
+        raise ValueError("Drug keys must be strings")
+      if isinstance(definition, dict):
+        name = definition.get('name', key)
+      else:
+        name = definition
+      self.drugs[key] = str(name)
+
+    source_doses = self._config_doses(config)
+    if self.write_inline:
+      self.doses = self._normalise_doses(source_doses)
+    elif self.output_path.exists():
+      output_data = _unwrap_doses(_read_yaml(self.output_path))
+      self.doses = self._normalise_doses(output_data)
+    else:
+      self.doses = self._normalise_doses(source_doses)
+    for drug in self.drugs:
+      self.doses.setdefault(drug, [])
+    _sort_doses(self.doses)
+
+  def _config_doses(self, config: Dict[str, Any]) -> Dict[str, Any]:
+    configured = config.get('doses', config.get('dose', {}))
+    if configured is None:
+      return {}
+    if not isinstance(configured, dict):
+      raise ValueError("The 'doses' section must be a mapping")
+
+    doses = {}
+    path = _configured_dose_file(self.config_path, config)
+    if path is not None:
+      if path != self.output_path or path.exists():
+        doses.update(_unwrap_doses(_read_yaml(path)))
+
+    for drug, records in configured.items():
+      if drug == 'file':
+        continue
+      if drug not in doses:
+        doses[drug] = []
+      if not isinstance(records, list):
+        raise ValueError(f"Doses for {drug} must be a list")
+      doses[drug].extend(records)
+    return doses
+
+  @staticmethod
+  def _normalise_doses(dose_data: Dict[str, Any]) -> Dict[str, list]:
+    doses = {}
+    for drug, records in dose_data.items():
+      if not isinstance(drug, str):
+        raise ValueError("Drug keys in the doses section must be strings")
+      if not isinstance(records, list):
+        raise ValueError(f"Doses for {drug} must be a list")
+      doses[drug] = [_normalise_dose(record) for record in records]
+    return doses
+
+  def get_dose(self, drug: str, index: int) -> Dict[str, Any]:
+    if drug not in self.drugs or index < 0 or index >= len(self.doses.get(drug, [])):
+      raise ValueError("That dose entry no longer exists")
+    return self.doses[drug][index]
+
+  def save_dose(self, mode: str, drug: str, date_value: str, time_value: str,
+                amount_value: str, original_drug: Optional[str] = None,
+                original_index: Optional[int] = None,
+                repeat: Optional[Dict[str, Any]] = None,
+                repeat_form_present: bool = False) -> None:
+    if drug not in self.drugs:
+      raise ValueError("Choose a drug from the configured list")
+    entry = _normalise_dose({
+      'date': date_value,
+      'time': time_value,
+      'dose': amount_value,
+    })
+    if repeat is not None:
+      entry['repeat'] = _normalise_repeat(repeat)
+
+    updated = deepcopy(self.doses)
+    if mode == 'edit':
+      if original_drug not in self.drugs or original_index is None:
+        raise ValueError("The dose entry to edit is invalid")
+      existing = self.get_dose(original_drug, original_index)
+      if repeat is None and not repeat_form_present and 'repeat' in existing:
+        entry['repeat'] = deepcopy(existing['repeat'])
+      updated[original_drug].pop(original_index)
+    elif mode != 'add':
+      raise ValueError("Unknown dose operation")
+
+    updated.setdefault(drug, []).append(entry)
+    _sort_doses(updated)
+    self._write_doses(updated)
+    self.doses = updated
+
+  def _write_doses(self, doses: Dict[str, list]) -> None:
+    serialized = {
+      drug: [
+        {
+          'date': entry['date'],
+          'time': entry['time'],
+          'dose': entry['dose'],
+          **({'repeat': entry['repeat']} if 'repeat' in entry else {}),
+        }
+        for entry in records
+      ]
+      for drug, records in doses.items()
+    }
+    if self.write_inline:
+      config = _read_yaml(self.config_path)
+      config[self.dose_section] = serialized
+      serialized = config
+    self.output_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path = None
+    try:
+      with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=self.output_path.parent,
+                                       prefix=f'.{self.output_path.name}.', delete=False) as output:
+        temporary_path = Path(output.name)
+        yaml.safe_dump(serialized, output, sort_keys=False, allow_unicode=True)
+      os.replace(temporary_path, self.output_path)
+    finally:
+      if temporary_path is not None and temporary_path.exists():
+        temporary_path.unlink()
+
+
+def _render_layout(page: str, title: str, content: str, config_files: Dict[str, Path],
+                  selected_config: str) -> str:
+  page_paths = {
+    'home': '/',
+    'configuration': '/configuration',
+    'doses': '/doses',
+  }
+  nav_items = []
+  for key, label in (('home', 'Overview'), ('configuration', 'Configuration'), ('doses', 'Dose editor')):
+    query = urlencode({'config': selected_config})
+    href = f'{page_paths[key]}?{query}'
+    active = ' aria-current="page"' if page == key else ''
+    nav_items.append(f'<a href="{escape(href, quote=True)}"{active}>{label}</a>')
+  config_options = []
+  for name in sorted(config_files, key=str.lower):
+    selected = ' selected' if name == selected_config else ''
+    config_options.append(f'<option value="{escape(name, quote=True)}"{selected}>{escape(name)}</option>')
+  action = escape(page_paths[page], quote=True)
+  return f'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{escape(title)}</title>
+  <style>
+    body {{ font: 16px system-ui, sans-serif; margin: 0; color: #20242a; background: #fff; }}
+    .app {{ display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: 100vh; }}
+    aside {{ background: #f2f5f8; padding: 1.25rem; border-right: 1px solid #d5dbe1; }}
+    main {{ min-width: 0; max-width: 1100px; padding: 1.5rem 2rem; }}
+    h1, h2 {{ color: #17324d; }}
+    .menu summary {{ color: #17324d; cursor: pointer; font-weight: 700; }}
+    nav {{ display: grid; gap: .4rem; margin-top: .75rem; }}
+    nav a {{ border-radius: 4px; color: #174e78; padding: .5rem; text-decoration: none; }}
+    nav a[aria-current="page"] {{ background: #dce8f1; font-weight: 700; }}
+    .config-selector {{ display: grid; gap: .5rem; margin-top: 1.5rem; }}
+    .config-selector label, label {{ display: grid; gap: .35rem; }}
+    input, select, button, .button {{ border: 1px solid #8794a2; border-radius: 4px; box-sizing: border-box; font: inherit; padding: .5rem; }}
+    button, .button {{ background: #174e78; color: white; cursor: pointer; text-decoration: none; }}
+    form.editor {{ background: #f2f5f8; border-radius: 8px; padding: 1rem; display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }}
+    .drug-field, .repeat-option, .repeat-fields, .form-actions {{ grid-column: 1 / -1; }}
+    .repeat-fields {{ display: grid; gap: 1rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }}
+    [hidden] {{ display: none !important; }}
+    .checkbox-label {{ display: flex; align-items: center; gap: .5rem; }}
+    .checkbox-label input {{ width: auto; }}
+    .form-actions {{ display: flex; gap: .5rem; }}
+    table {{ border-collapse: collapse; width: 100%; margin-top: 1rem; }}
+    th, td {{ border-bottom: 1px solid #d5dbe1; padding: .65rem; text-align: left; }}
+    th {{ background: #f2f5f8; }}
+    .error {{ color: #9b1c1c; }} .success {{ color: #176b36; }} .empty {{ text-align: center; color: #687684; }}
+    .output {{ overflow-wrap: anywhere; }}
+    .configuration-content {{ background: #f2f5f8; border-radius: 8px; overflow-x: auto; padding: 1rem; }}
+    .plots {{ display: grid; gap: 1.25rem; }}
+    .plots img {{ display: block; height: auto; max-width: 100%; }}
+    @media (max-width: 700px) {{
+      .app {{ grid-template-columns: 1fr; }}
+      aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
+      main {{ padding: 1rem; }}
+      form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
+    }}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside>
+      <details class="menu" open><summary>Pages</summary><nav>{''.join(nav_items)}</nav></details>
+      <form class="config-selector" action="{action}" method="get">
+        <label>Configuration file<select name="config">{''.join(config_options)}</select></label>
+        <button type="submit">Load configuration</button>
+      </form>
+    </aside>
+    <main>{content}</main>
+  </div>
+</body>
+</html>'''
+
+
+def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
+                 error: Optional[str] = None, form_values: Optional[Dict[str, str]] = None,
+                 saved: bool = False, config_files: Optional[Dict[str, Path]] = None,
+                 selected_config: Optional[str] = None,
+                 default_config: Optional[str] = None) -> str:
+  form_values = form_values or {}
+  config_files = config_files or {store.config_path.name: store.config_path}
+  selected_config = selected_config or store.config_path.name
+  default_config = default_config or store.config_path.name
+  edit_drug, edit_index = edit if edit is not None else (None, None)
+  editing = edit is not None
+  entry = store.get_dose(edit_drug, edit_index) if editing else {}
+  default_time = datetime.now().strftime('%H:%M')
+  selected_drug = form_values.get('drug', edit_drug or next(iter(store.drugs)))
+  date_value = form_values.get('date', entry.get('date', date.today().isoformat()))
+  time_value = form_values.get('time', entry.get('time', default_time))
+  amount_value = form_values.get('dose', str(entry.get('dose', '')))
+  repeat_record = entry.get('repeat', {})
+  repeat_checked = form_values.get('repeat_enabled', 'on' if repeat_record else '') == 'on'
+  repeat_unit = form_values.get('repeat_unit', repeat_record.get('unit', 'day'))
+  repeat_value = form_values.get('repeat_value', str(repeat_record.get('value', 1)))
+  repeat_count = form_values.get('repeat_count', str(repeat_record.get('count', 1)))
+  repeat_checked_attr = ' checked' if repeat_checked else ''
+  repeat_hidden_attr = '' if repeat_checked else ' hidden'
+  repeat_disabled_attr = '' if repeat_checked else ' disabled'
+  option_html = []
+  for key, name in store.drugs.items():
+    selected = ' selected' if key == selected_drug else ''
+    option_html.append(
+      f'<option value="{escape(key, quote=True)}"{selected}>{escape(name)} '
+      f'({escape(key)})</option>'
+    )
+
+  rows = []
+  for drug, records in store.doses.items():
+    for index, record in enumerate(records):
+      edit_link = ''
+      if drug in store.drugs:
+        query_values = {'edit_drug': drug, 'edit_index': index}
+        if selected_config != default_config:
+          query_values['config'] = selected_config
+        query = urlencode(query_values)
+        edit_link = f'<a class="button" href="/doses?{escape(query, quote=True)}">Edit</a>'
+      repeat = record.get('repeat')
+      repeat_text = ''
+      if repeat:
+        unit = repeat['unit']
+        unit_label = unit if repeat['value'] == 1 else f'{unit}s'
+        repeat_text = f'Every {repeat["value"]} {unit_label}, {repeat["count"]} times'
+      rows.append(
+        '<tr>'
+        f'<td>{escape(store.drugs.get(drug, drug))}</td>'
+        f'<td>{escape(record["date"])}</td>'
+        f'<td>{escape(record["time"])}</td>'
+        f'<td>{escape(format(record["dose"], "g"))}</td>'
+        f'<td>{escape(repeat_text)}</td>'
+        f'<td>{edit_link}</td>'
+        '</tr>'
+      )
+  if not rows:
+    rows.append('<tr><td colspan="6" class="empty">No doses recorded.</td></tr>')
+
+  hidden_edit = ''
+  if editing:
+    hidden_edit = (
+      '<input type="hidden" name="mode" value="edit">'
+      f'<input type="hidden" name="original_drug" value="{escape(edit_drug, quote=True)}">'
+      f'<input type="hidden" name="original_index" value="{edit_index}">'
+    )
+  else:
+    hidden_edit = '<input type="hidden" name="mode" value="add">'
+
+  message = ''
+  if error:
+    message = f'<p class="error" role="alert">{escape(error)}</p>'
+  elif saved:
+    message = '<p class="success" role="status">Dose saved.</p>'
+  button_label = 'Save changes' if editing else 'Add dose'
+  cancel_query = f'?{urlencode({"config": selected_config})}'
+  cancel_link = f'<a class="button" href="/doses{cancel_query}">Cancel Edit</a>' if editing else ''
+  output_path = escape(str(store.output_path))
+  content = f'''<h1>Dose editor</h1>
+  {message}
+  <h2>{'Edit dose' if editing else 'Add dose'}</h2>
+  <form class="editor" action="/save" method="post">
+    <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+    {hidden_edit}
+    <input type="hidden" name="repeat_present" value="1">
+    <label class="drug-field">Drug<select name="drug" required>{''.join(option_html)}</select></label>
+    <label>Date<input type="date" name="date" value="{escape(date_value, quote=True)}" required></label>
+    <label>Time<input type="time" name="time" step="1" value="{escape(time_value, quote=True)}" required></label>
+    <label>Dose amount<input type="number" name="dose" min="0" step="any" value="{escape(amount_value, quote=True)}" required></label>
+    <div class="repeat-option"><label class="checkbox-label"><input type="checkbox" name="repeat_enabled" value="on"{repeat_checked_attr} aria-controls="repeat-fields"> Repeat this dose</label></div>
+    <div class="repeat-fields" id="repeat-fields"{repeat_hidden_attr}>
+      <label>Repeat every<select name="repeat_unit"{repeat_disabled_attr}>
+        <option value="day"{' selected' if repeat_unit == 'day' else ''}>Day</option>
+        <option value="hour"{' selected' if repeat_unit == 'hour' else ''}>Hour</option>
+        <option value="minute"{' selected' if repeat_unit == 'minute' else ''}>Minute</option>
+      </select></label>
+      <label>Interval<input type="number" name="repeat_value" min="1" step="1" value="{escape(repeat_value, quote=True)}" required{repeat_disabled_attr}></label>
+      <label>Repeat count<input type="number" name="repeat_count" min="1" step="1" value="{escape(repeat_count, quote=True)}" required{repeat_disabled_attr}></label>
+    </div>
+    <div class="form-actions"><button type="submit">{button_label}</button>{' ' + cancel_link if cancel_link else ''}</div>
+  </form>
+  <h2>Recorded doses</h2>
+  <table>
+    <thead><tr><th>Drug</th><th>Date</th><th>Time</th><th>Dose</th><th>Repeat</th><th>Action</th></tr></thead>
+    <tbody>{''.join(rows)}</tbody>
+  </table>
+  <p class="output">Dose YAML output: <code>{output_path}</code></p>
+  <script>
+    const repeatCheckbox = document.querySelector('[name="repeat_enabled"]');
+    const repeatFields = document.getElementById('repeat-fields');
+    function updateRepeatFields() {{
+      repeatFields.hidden = !repeatCheckbox.checked;
+      repeatFields.querySelectorAll('input, select').forEach((field) => {{
+        field.disabled = !repeatCheckbox.checked;
+      }});
+    }}
+    repeatCheckbox.addEventListener('change', updateRepeatFields);
+    updateRepeatFields();
+  </script>
+'''
+  return _render_layout('doses', 'Dose editor', content, config_files, selected_config)
+
+
+def _generate_plots(config_path: Path, output_directory: Path) -> Tuple[Path, ...]:
+  project_root = Path(__file__).resolve().parents[1]
+  if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+  import matplotlib
+  matplotlib.use('Agg', force=True)
+  from hormone_levels import HormoneLevels
+
+  levels = HormoneLevels(config_path, output_directory)
+  return tuple(levels.plot_files)
+
+
+def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
+  default_config_path = Path(config_path).expanduser().resolve()
+  default_config = default_config_path.name
+  config_directory = default_config_path.parent
+  config_files = {}
+  for path in config_directory.iterdir():
+    if not path.is_file() or path.suffix.lower() not in ('.yaml', '.yml'):
+      continue
+    resolved_path = path.resolve()
+    if resolved_path.parent != config_directory:
+      continue
+    try:
+      candidate = _read_yaml(resolved_path)
+    except ValueError:
+      continue
+    if isinstance(candidate.get('drugs'), dict) and candidate['drugs']:
+      config_files[path.name] = resolved_path
+  config_files.setdefault(default_config, default_config_path)
+  default_store = DoseStore(default_config_path, output_path)
+  plot_tempdir = tempfile.TemporaryDirectory(prefix='hormone-levels-')
+  plot_root = Path(plot_tempdir.name)
+  config_ids = {name: hashlib.sha256(name.encode('utf-8')).hexdigest()[:16] for name in config_files}
+  plot_directories = {name: plot_root / config_ids[name] for name in config_files}
+  app = Bottle()
+  app.config['plot_tempdir'] = plot_tempdir
+
+  def get_store(config_name: Optional[str]) -> DoseStore:
+    if not config_name:
+      config_name = default_config
+    path = config_files.get(config_name)
+    if path is None:
+      raise ValueError("Choose a configuration file from the configured list")
+    return DoseStore(path, output_path)
+
+  def choose_config(page: str):
+    selected_config = request.query.get('config') or default_config
+    try:
+      store = get_store(selected_config)
+    except ValueError as error:
+      response.status = 400
+      if page == 'doses':
+        return _render_page(default_store, error=str(error), config_files=config_files,
+                            selected_config=default_config, default_config=default_config)
+      content = f'<h1>{"Overview" if page == "home" else "Configuration"}</h1><p class="error">{escape(str(error))}</p>'
+      return _render_layout(page, 'Hormone levels', content, config_files, default_config)
+    return selected_config, store
+
+  @app.get('/')
+  def index():
+    chosen = choose_config('home')
+    if not isinstance(chosen, tuple):
+      return chosen
+    selected_config, _ = chosen
+    content = f'<h1>Hormone levels</h1><p>Charts generated from <strong>{escape(selected_config)}</strong>.</p>'
+    try:
+      plot_files = _generate_plots(config_files[selected_config], plot_directories[selected_config])
+      if plot_files:
+        image_tags = []
+        config_id = config_ids[selected_config]
+        for index, plot_file in enumerate(plot_files, start=1):
+          modified = plot_file.stat().st_mtime_ns
+          image_url = f'/plots/{config_id}/{plot_file.name}?v={modified}'
+          image_tags.append(
+            f'<figure><figcaption>Chart {index}</figcaption>'
+            f'<img src="{escape(image_url, quote=True)}" alt="Hormone level chart {index}"></figure>'
+          )
+        content += f'<div class="plots">{"".join(image_tags)}</div>'
+      else:
+        content += '<p>No charts are enabled in this configuration.</p>'
+    except Exception as error:
+      content += f'<p class="error" role="alert">Could not generate charts: {escape(str(error))}</p>'
+    return _render_layout('home', 'Hormone levels', content, config_files, selected_config)
+
+  @app.get('/plots/<config_id>/<filename>')
+  def serve_plot(config_id: str, filename: str):
+    allowed_ids = set(config_ids.values())
+    if config_id not in allowed_ids:
+      response.status = 404
+      return 'Chart not found'
+    return static_file(filename, root=str(plot_root / config_id))
+
+  @app.get('/configuration')
+  def configuration():
+    chosen = choose_config('configuration')
+    if not isinstance(chosen, tuple):
+      return chosen
+    selected_config, _ = chosen
+    try:
+      config_data = _read_yaml(config_files[selected_config])
+      config_text = yaml.safe_dump(config_data, sort_keys=False, allow_unicode=True)
+      content = (
+        f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>:</p>'
+        f'<pre class="configuration-content">{escape(config_text)}</pre>'
+      )
+    except (OSError, ValueError, yaml.YAMLError) as error:
+      response.status = 500
+      content = f'<h1>Configuration</h1><p class="error" role="alert">{escape(str(error))}</p>'
+    return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
+
+  @app.get('/doses')
+  def doses():
+    chosen = choose_config('doses')
+    if not isinstance(chosen, tuple):
+      return chosen
+    selected_config, store = chosen
+    edit_drug = request.query.get('edit_drug')
+    edit_index = request.query.get('edit_index')
+    edit = None
+    if edit_drug is not None or edit_index is not None:
+      try:
+        if edit_drug is None or edit_index is None:
+          raise ValueError("That dose entry no longer exists")
+        index_value = int(edit_index)
+        store.get_dose(edit_drug, index_value)
+        edit = (edit_drug, index_value)
+      except (ValueError, TypeError):
+        response.status = 404
+        return _render_page(store, error="That dose entry no longer exists", config_files=config_files,
+                            selected_config=selected_config, default_config=default_config)
+    return _render_page(store, edit=edit, saved=request.query.get('saved') == '1',
+                        config_files=config_files, selected_config=selected_config,
+                        default_config=default_config)
+
+  @app.post('/save')
+  def save():
+    selected_config = request.forms.get('config') or default_config
+    try:
+      store = get_store(selected_config)
+    except ValueError as error:
+      response.status = 400
+      return _render_page(default_store, error=str(error), config_files=config_files,
+                          selected_config=default_config, default_config=default_config)
+    mode = request.forms.get('mode', 'add')
+    original_drug = request.forms.get('original_drug')
+    original_index_value = request.forms.get('original_index')
+    try:
+      original_index = int(original_index_value) if original_index_value is not None else None
+      repeat_form_present = request.forms.get('repeat_present') == '1'
+      repeat = None
+      if request.forms.get('repeat_enabled') is not None:
+        repeat = _normalise_repeat({
+          'unit': request.forms.get('repeat_unit', ''),
+          'value': request.forms.get('repeat_value', ''),
+          'count': request.forms.get('repeat_count', ''),
+        })
+      store.save_dose(
+        mode,
+        request.forms.get('drug', ''),
+        request.forms.get('date', ''),
+        request.forms.get('time', ''),
+        request.forms.get('dose', ''),
+        original_drug,
+        original_index,
+        repeat,
+        repeat_form_present,
+      )
+    except ValueError as error:
+      response.status = 400
+      edit = None
+      if mode == 'edit' and original_drug is not None and original_index is not None:
+        try:
+          store.get_dose(original_drug, original_index)
+          edit = (original_drug, original_index)
+        except ValueError:
+          pass
+      values = {
+        'drug': request.forms.get('drug', ''),
+        'date': request.forms.get('date', ''),
+        'time': request.forms.get('time', ''),
+        'dose': request.forms.get('dose', ''),
+        'repeat_enabled': request.forms.get('repeat_enabled', ''),
+        'repeat_unit': request.forms.get('repeat_unit', ''),
+        'repeat_value': request.forms.get('repeat_value', ''),
+        'repeat_count': request.forms.get('repeat_count', ''),
+      }
+      return _render_page(store, edit=edit, error=str(error), form_values=values,
+                          config_files=config_files, selected_config=selected_config,
+                          default_config=default_config)
+    redirect_query = {'saved': '1'}
+    if selected_config != default_config:
+      redirect_query['config'] = selected_config
+    return redirect(f'/doses?{urlencode(redirect_query)}', code=303)
+
+  return app
+
+
+def main() -> None:
+  parser = argparse.ArgumentParser(description="Edit dose records from a HormoneLevels YAML configuration")
+  parser.add_argument('config', type=Path, help='configuration YAML file containing drugs and doses')
+  parser.add_argument('--output', type=Path, help='dose YAML output file (defaults beside the config)')
+  parser.add_argument('--host', default='127.0.0.1', help='interface to bind (default: localhost only)')
+  parser.add_argument('--port', type=int, default=8888, help='port to listen on (default: 8080)')
+  args = parser.parse_args()
+  config_path = args.config.expanduser()
+  run(app=create_app(config_path, args.output), host=args.host, port=args.port, debug=False, reloader=False)
+
+
+if __name__ == '__main__':
+  main()
