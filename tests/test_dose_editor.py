@@ -82,6 +82,29 @@ doses:
     self.assertIn('2026-12-21', response['body'])
     self.assertIn('08:00', response['body'])
 
+  def test_lists_doses_newest_first_across_drugs(self):
+    self.config_path.write_text('''drugs:
+  hc: Hydrocortisone
+  pred: Prednisolone
+doses:
+  hc:
+    - {date: 2026-12-20, time: 10:00, dose: 1}
+    - {date: 2026-12-23, time: 07:00, dose: 3}
+  pred:
+    - {date: 2026-12-22, time: 12:00, dose: 2}
+    - {date: 2026-12-23, time: 08:00, dose: 4}
+    ''', encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    response = self.request('/doses')
+    rows = response['body'].split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+    dose_positions = [rows.index(f'<td>{dose}</td>') for dose in (4, 3, 2, 1)]
+
+    self.assertEqual(response['status'], 200)
+    self.assertEqual(dose_positions, sorted(dose_positions))
+    newest_row = rows[dose_positions[0]:dose_positions[1]]
+    self.assertIn('edit_drug=pred&amp;edit_index=1', newest_row)
+
   def test_add_and_edit_writes_dose_yaml(self):
     added = self.request('/save', 'POST', {
       'mode': 'add',

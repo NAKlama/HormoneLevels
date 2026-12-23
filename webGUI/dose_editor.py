@@ -467,31 +467,36 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
     )
 
   rows = []
-  for drug, records in store.doses.items():
-    for index, record in enumerate(records):
-      edit_link = ''
-      if drug in store.drugs:
-        query_values = {'edit_drug': drug, 'edit_index': index}
-        if selected_config != default_config:
-          query_values['config'] = selected_config
-        query = urlencode(query_values)
-        edit_link = f'<a class="button" href="/doses?{escape(query, quote=True)}">Edit</a>'
-      repeat = record.get('repeat')
-      repeat_text = ''
-      if repeat:
-        unit = repeat['unit']
-        unit_label = unit if repeat['value'] == 1 else f'{unit}s'
-        repeat_text = f'Every {repeat["value"]} {unit_label}, {repeat["count"]} times'
-      rows.append(
-        '<tr>'
-        f'<td>{escape(store.drugs.get(drug, drug))}</td>'
-        f'<td>{escape(record["date"])}</td>'
-        f'<td>{escape(record["time"])}</td>'
-        f'<td>{escape(format(record["dose"], "g"))}</td>'
-        f'<td>{escape(repeat_text)}</td>'
-        f'<td>{edit_link}</td>'
-        '</tr>'
-      )
+  dose_entries = [
+    (drug, index, record)
+    for drug, records in store.doses.items()
+    for index, record in enumerate(records)
+  ]
+  for drug, index, record in sorted(
+      dose_entries, key=lambda item: (item[2]['date'], item[2]['time']), reverse=True):
+    edit_link = ''
+    if drug in store.drugs:
+      query_values = {'edit_drug': drug, 'edit_index': index}
+      if selected_config != default_config:
+        query_values['config'] = selected_config
+      query = urlencode(query_values)
+      edit_link = f'<a class="button" href="/doses?{escape(query, quote=True)}">Edit</a>'
+    repeat = record.get('repeat')
+    repeat_text = ''
+    if repeat:
+      unit = repeat['unit']
+      unit_label = unit if repeat['value'] == 1 else f'{unit}s'
+      repeat_text = f'Every {repeat["value"]} {unit_label}, {repeat["count"]} times'
+    rows.append(
+      '<tr>'
+      f'<td>{escape(store.drugs.get(drug, drug))}</td>'
+      f'<td>{escape(record["date"])}</td>'
+      f'<td>{escape(record["time"])}</td>'
+      f'<td>{escape(format(record["dose"], "g"))}</td>'
+      f'<td>{escape(repeat_text)}</td>'
+      f'<td>{edit_link}</td>'
+      '</tr>'
+    )
   if not rows:
     rows.append('<tr><td colspan="6" class="empty">No doses recorded.</td></tr>')
 
