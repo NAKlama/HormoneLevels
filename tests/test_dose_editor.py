@@ -474,8 +474,9 @@ doses:
     self.assertIn('.plot-controls { align-items: center; display: flex;', page['body'])
     self.assertIn('justify-content: flex-end; margin-top: .5rem;', page['body'])
     self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
-    self.assertIn('alt="Hormone level chart 1"></div><div class="plot-controls">', page['body'])
-    self.assertIn('class="selected-chart-container" style="width: 100%"', page['body'])
+    self.assertIn('class="selected-chart-container" style="width: 100%"><img class="selected-chart"',
+                  page['body'])
+    self.assertIn('alt="Hormone level chart 1"><div class="plot-controls">', page['body'])
     self.assertLess(page['body'].index('Cached pictures expire in'),
                     page['body'].index('class="refresh-button"'))
     self.assertNotIn('position: absolute;', page['body'][page['body'].index('.plot-controls {'):page['body'].index('.plot-controls p {')])
@@ -521,7 +522,9 @@ doses:
         patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0)):
       dashboard = self.request('/')
     self.assertIn('data-seconds="300">05:00</span>', dashboard['body'])
-    self.assertIn('class="selected-chart-container" style="width: 150%"', dashboard['body'])
+    self.assertIn('class="selected-chart-container" style="width: 150%"><img class="selected-chart"',
+                  dashboard['body'])
+    self.assertIn('alt="Hormone level chart 1"><div class="plot-controls">', dashboard['body'])
 
   def test_invalid_cache_lifetime_is_rejected(self):
     response = self.request('/options', 'POST', {
