@@ -197,6 +197,11 @@ class YAMLparser(object):
             return datetime.combine(date(year=d.year, month=d.month, day=d.day), t)
         else:
           return d
+      if field in data and isinstance(data[field], str):
+        try:
+          return datetime.fromisoformat(data[field])
+        except ValueError:
+          raise Exception(f"ERROR: Date is not in iso format: {data[field]}")
     raise Exception(f"ERROR: Cannot parse date in {data}, searchin for {field_in}")
 
   @staticmethod
