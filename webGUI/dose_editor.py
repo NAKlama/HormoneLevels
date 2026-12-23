@@ -3,6 +3,7 @@ from copy import deepcopy
 from datetime import date, datetime, time
 from html import escape
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ import yaml
 
 TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
+PLOT_CACHE_MINUTES_MAX = 1440
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -332,14 +334,18 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     'home': '/',
     'configuration': '/configuration',
     'doses': '/doses',
+    'options': '/options',
   }
   if selected_chart is None:
     selected_chart = request.query.get('chart')
   nav_items = []
-  for key, label in (('home', 'Overview'), ('configuration', 'Configuration'), ('doses', 'Dose editor')):
+  for key, label in (('home', 'Overview'), ('configuration', 'Configuration'),
+                     ('doses', 'Dose editor'), ('options', 'Options')):
     query_values = {'config': selected_config}
     if selected_chart is not None:
       query_values['chart'] = selected_chart
+    if key == 'home':
+      query_values['select'] = '1'
     query = urlencode(query_values)
     href = f'{page_paths[key]}?{query}'
     active = ' aria-current="page"' if page == key else ''
@@ -349,6 +355,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     selected = ' selected' if name == selected_config else ''
     config_options.append(f'<option value="{escape(name, quote=True)}"{selected}>{escape(name)}</option>')
   action = escape(page_paths[page], quote=True)
+  select_chart = '<input type="hidden" name="select" value="1">' if page == 'home' else ''
   return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -414,6 +421,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     <aside>
       <details class="menu" open><summary>Pages</summary><nav>{''.join(nav_items)}</nav></details>
       <form class="config-selector" action="{action}" method="get">
+        {select_chart}
         <label>Configuration file<select name="config">{''.join(config_options)}</select></label>
         <button type="submit">Load configuration</button>
       </form>
@@ -740,21 +748,69 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   plot_directories = {name: plot_root / config_ids[name] for name in config_files}
   app = Bottle()
   app.config['plot_tempdir'] = plot_tempdir
+  settings_path = config_directory / '.hormone_levels_webgui.json'
+  app.config['options_path'] = settings_path
+  default_settings = {'cache_minutes': PLOT_CACHE_SECONDS // 60, 'auto_regenerate': True}
+
+  def load_plot_settings() -> Dict[str, Any]:
+    try:
+      settings = json.loads(settings_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+      return dict(default_settings)
+    if not isinstance(settings, dict):
+      return dict(default_settings)
+    cache_minutes = settings.get('cache_minutes')
+    auto_regenerate = settings.get('auto_regenerate')
+    if (isinstance(cache_minutes, bool) or not isinstance(cache_minutes, int)
+        or not 1 <= cache_minutes <= PLOT_CACHE_MINUTES_MAX
+        or not isinstance(auto_regenerate, bool)):
+      return dict(default_settings)
+    return {'cache_minutes': cache_minutes, 'auto_regenerate': auto_regenerate}
+
+  plot_settings = load_plot_settings()
+  settings_lock = Lock()
+
+  def get_plot_settings() -> Dict[str, Any]:
+    with settings_lock:
+      return dict(plot_settings)
+
+  def save_plot_settings(settings: Dict[str, Any]) -> None:
+    temporary_path = None
+    try:
+      with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=config_directory,
+                                       prefix='.hormone-levels-options-', suffix='.tmp',
+                                       delete=False) as settings_file:
+        temporary_path = Path(settings_file.name)
+        json.dump(settings, settings_file, indent=2)
+        settings_file.write('\n')
+      temporary_path.replace(settings_path)
+    except OSError:
+      if temporary_path is not None:
+        temporary_path.unlink(missing_ok=True)
+      raise
+    with settings_lock:
+      plot_settings.clear()
+      plot_settings.update(settings)
+
   plot_cache = {}
   plot_cache_lock = Lock()
 
-  def get_cached_plots(config_name: str, force: bool = False) -> Tuple[Path, ...]:
+  def get_cached_plots(config_name: str, force: bool = False,
+                       refresh_expired: bool = False) -> Tuple[Path, ...]:
     config_path = config_files[config_name]
     config_stat = config_path.stat()
     config_signature = (config_stat.st_mtime_ns, config_stat.st_size)
+    settings = get_plot_settings()
+    cache_seconds = settings['cache_minutes'] * 60
     now = monotonic()
     with plot_cache_lock:
       cached = plot_cache.get(config_name)
       if cached is not None and not force:
         cached_at, cached_signature, plot_files = cached
-        if (cached_signature == config_signature and now - cached_at < PLOT_CACHE_SECONDS
-            and all(plot_file.is_file() for plot_file in plot_files)):
-          return plot_files
+        if cached_signature == config_signature and all(plot_file.is_file() for plot_file in plot_files):
+          expired = now - cached_at >= cache_seconds
+          if not expired or not (settings['auto_regenerate'] or refresh_expired):
+            return plot_files
 
       if force:
         plot_cache.pop(config_name, None)
@@ -767,12 +823,13 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return plot_cache.pop(config_name, None) is not None
 
   def cached_plots_seconds_remaining(config_name: str) -> int:
+    cache_seconds = get_plot_settings()['cache_minutes'] * 60
     with plot_cache_lock:
       cached = plot_cache.get(config_name)
       if cached is None:
         return 0
       cached_at, _, _ = cached
-      return max(0, math.ceil(PLOT_CACHE_SECONDS - (monotonic() - cached_at)))
+      return max(0, math.ceil(cache_seconds - (monotonic() - cached_at)))
 
   def get_store(config_name: Optional[str]) -> DoseStore:
     if not config_name:
@@ -791,9 +848,80 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       if page == 'doses':
         return _render_page(default_store, error=str(error), config_files=config_files,
                             selected_config=default_config, default_config=default_config)
-      content = f'<h1>{"Overview" if page == "home" else "Configuration"}</h1><p class="error">{escape(str(error))}</p>'
-      return _render_layout(page, 'Hormone levels', content, config_files, default_config)
+      page_title = {'home': 'Overview', 'options': 'Options'}.get(page, 'Configuration')
+      content = f'<h1>{page_title}</h1><p class="error">{escape(str(error))}</p>'
+      return _render_layout(page, page_title, content, config_files, default_config)
     return selected_config, store
+
+  def render_options_page(selected_config: str, settings: Dict[str, Any],
+                          error: Optional[str] = None, saved: bool = False,
+                          cache_minutes: Optional[str] = None,
+                          auto_regenerate: Optional[bool] = None) -> str:
+    if cache_minutes is None:
+      cache_minutes = str(settings['cache_minutes'])
+    if auto_regenerate is None:
+      auto_regenerate = settings['auto_regenerate']
+    message = ''
+    if error:
+      message = f'<p class="error" role="alert">{escape(error)}</p>'
+    elif saved:
+      message = '<p class="success" role="status">Options saved.</p>'
+    checked = ' checked' if auto_regenerate else ''
+    content = f'''<h1>Options</h1>
+  {message}
+  <form class="editor" action="/options" method="post">
+    <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+    <label class="drug-field">Cached picture lifetime (minutes)
+      <input type="number" name="cache_minutes" min="1" max="{PLOT_CACHE_MINUTES_MAX}"
+             step="1" value="{escape(cache_minutes, quote=True)}" required>
+    </label>
+    <div class="repeat-option"><label class="checkbox-label">
+      <input type="checkbox" name="auto_regenerate" value="on"{checked}>
+      Automatically regenerate and reload pictures when they expire
+    </label></div>
+    <div class="form-actions"><button type="submit">Save options</button></div>
+  </form>
+  <p>With automatic regeneration off, expired pictures stay available until you select a chart or regenerate them manually.</p>'''
+    return _render_layout('options', 'Options', content, config_files, selected_config)
+
+  @app.get('/options')
+  def options():
+    chosen = choose_config('options')
+    if not isinstance(chosen, tuple):
+      return chosen
+    selected_config, _ = chosen
+    return render_options_page(selected_config, get_plot_settings(),
+                               saved=request.query.get('saved') == '1')
+
+  @app.post('/options')
+  def save_options():
+    selected_config = request.forms.get('config') or default_config
+    if selected_config not in config_files:
+      response.status = 400
+      return render_options_page(default_config, get_plot_settings(),
+                                 error='Choose a configuration file from the configured list')
+    cache_minutes = request.forms.get('cache_minutes', '').strip()
+    auto_regenerate = request.forms.get('auto_regenerate') == 'on'
+    try:
+      if not re.fullmatch(r'[1-9]\d*', cache_minutes):
+        raise ValueError('Cache lifetime must be a positive whole number of minutes')
+      minutes_value = int(cache_minutes)
+      if minutes_value > PLOT_CACHE_MINUTES_MAX:
+        raise ValueError(f'Cache lifetime must not exceed {PLOT_CACHE_MINUTES_MAX} minutes')
+      settings = {'cache_minutes': minutes_value, 'auto_regenerate': auto_regenerate}
+      save_plot_settings(settings)
+    except ValueError as error:
+      response.status = 400
+      return render_options_page(selected_config, get_plot_settings(), error=str(error),
+                                 cache_minutes=cache_minutes,
+                                 auto_regenerate=auto_regenerate)
+    except OSError as error:
+      response.status = 500
+      return render_options_page(selected_config, get_plot_settings(),
+                                 error=f'Could not save options: {error}',
+                                 cache_minutes=cache_minutes,
+                                 auto_regenerate=auto_regenerate)
+    return redirect(f'/options?{urlencode({"config": selected_config, "saved": "1"})}', code=303)
 
   @app.get('/')
   def index():
@@ -804,7 +932,12 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     content = f'<h1>Hormone levels</h1><p>Charts generated from <strong>{escape(selected_config)}</strong>.</p>'
     selected_chart = None
     try:
-      plot_files = get_cached_plots(selected_config, force=request.query.get('regenerate') == '1')
+      settings = get_plot_settings()
+      plot_files = get_cached_plots(
+        selected_config,
+        force=request.query.get('regenerate') == '1',
+        refresh_expired=request.query.get('select') == '1',
+      )
       if plot_files:
         config_id = config_ids[selected_config]
         try:
@@ -822,7 +955,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           modified = plot_file.stat().st_mtime_ns
           image_url = f'/plots/{config_id}/{plot_file.name}?v={modified}'
           image_urls.append(image_url)
-          chart_query = urlencode({'config': selected_config, 'chart': index})
+          chart_query = urlencode({'config': selected_config, 'chart': index, 'select': '1'})
           current = ' aria-current="true"' if index - 1 == selected_index else ''
           thumbnail_tags.append(
             f'<a class="chart-thumbnail" href="/?{escape(chart_query, quote=True)}"{current}>'
@@ -836,6 +969,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
           f'alt="Hormone level chart {selected_chart}"></div>'
           '<div class="plot-controls">'
+          f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
+          f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
           '<form action="/" method="get">'
           f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
           f'<input type="hidden" name="chart" value="{selected_chart}">'
@@ -844,21 +979,25 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">'
           '<path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.93 9h-2.02A6 6 0 1 1 12 6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>'
           '</svg></button></form>'
-          f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
-          f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
           '</div></figure>'
-          '''<script>
+          '<script>const reloadWhenExpired = '
+          f'{str(settings["auto_regenerate"]).lower()};'
+          '''
             const cacheCountdown = document.getElementById('plot-cache-countdown');
             if (cacheCountdown) {
               let seconds = Number(cacheCountdown.dataset.seconds);
               const formatCountdown = (value) => {
                 const minutes = Math.floor(value / 60);
                 const remaining = value % 60;
-                return `${String(minutes).padStart(2, '0')}:${String(remaining).padStart(2, '0')}`;
+                return String(minutes).padStart(2, '0') + ':' + String(remaining).padStart(2, '0');
               };
-              window.setInterval(() => {
+              const countdownTimer = window.setInterval(() => {
                 seconds = Math.max(0, seconds - 1);
                 cacheCountdown.textContent = formatCountdown(seconds);
+                if (seconds === 0) {
+                  window.clearInterval(countdownTimer);
+                  if (reloadWhenExpired) window.location.reload();
+                }
               }, 1000);
             }
           </script>'''

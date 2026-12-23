@@ -369,19 +369,19 @@ doses:
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=1"', page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=1"', page['body'])
     self.assertIn('<div class="chart-thumbnails" aria-label="Chart thumbnails">', page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=1" aria-current="true"', page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=2"', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=1&amp;select=1" aria-current="true"', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', page['body'])
     self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.png?v=', page['body'])
     self.assertIn('alt="Hormone level chart 1"', page['body'])
     self.assertEqual(page['body'].count('class="selected-chart"'), 1)
     self.assertEqual(selected_page['status'], 200)
-    self.assertIn('href="/?config=config.yaml&amp;chart=2" aria-current="true"', selected_page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1" aria-current="true"', selected_page['body'])
     self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.png?v=', selected_page['body'])
     self.assertNotIn('class="selected-chart" src="/plots/' + config_id + '/plot-1.png', selected_page['body'])
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=2"', selected_page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=2"', configuration_page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=2"', doses_page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', configuration_page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', doses_page['body'])
     generate_plots.assert_called_once_with(self.config_path.resolve(), chart_directory)
     image = self.request(f'/plots/{config_id}/plot-1.png')
     self.assertEqual(image['status'], 200)
@@ -441,15 +441,84 @@ doses:
     self.assertIn('name="regenerate" value="1"', page['body'])
     self.assertIn('id="plot-cache-countdown"', page['body'])
     self.assertIn('data-seconds="120">02:00</span>', page['body'])
+    self.assertIn('const reloadWhenExpired = true;', page['body'])
     self.assertIn('class="refresh-button" type="submit" name="regenerate" value="1"', page['body'])
     self.assertIn('aria-label="Regenerate pictures" title="Regenerate pictures">', page['body'])
     self.assertIn('.plot-controls { align-items: center; display: flex;', page['body'])
     self.assertIn('justify-content: flex-end; margin-top: .5rem;', page['body'])
     self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
     self.assertIn('alt="Hormone level chart 1"></div><div class="plot-controls">', page['body'])
+    self.assertLess(page['body'].index('Cached pictures expire in'),
+                    page['body'].index('class="refresh-button"'))
     self.assertNotIn('position: absolute;', page['body'][page['body'].index('.plot-controls {'):page['body'].index('.plot-controls p {')])
     self.assertEqual(regenerated['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
+
+  def test_options_change_and_persist_cache_settings(self):
+    page = self.request('/options')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('href="/options?config=config.yaml" aria-current="page"', page['body'])
+    self.assertIn('name="cache_minutes" min="1" max="1440"', page['body'])
+    self.assertIn('name="auto_regenerate" value="on" checked', page['body'])
+
+    saved = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '5',
+      'auto_regenerate': 'on',
+    })
+
+    self.assertEqual(saved['status'], 303)
+    settings_path = self.app.config['options_path']
+    self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
+                     {'cache_minutes': 5, 'auto_regenerate': True})
+    self.set_app(create_app(self.config_path))
+    persisted = self.request('/options')
+    self.assertIn('value="5" required', persisted['body'])
+    self.assertIn('name="auto_regenerate" value="on" checked', persisted['body'])
+
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+      b'config.yaml').hexdigest()[:16]
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.png'
+    chart.write_bytes(b'fake image')
+    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)), \
+        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0)):
+      dashboard = self.request('/')
+    self.assertIn('data-seconds="300">05:00</span>', dashboard['body'])
+
+  def test_invalid_cache_lifetime_is_rejected(self):
+    response = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '0',
+    })
+
+    self.assertEqual(response['status'], 400)
+    self.assertIn('Cache lifetime must be a positive whole number of minutes', response['body'])
+    self.assertFalse(self.app.config['options_path'].exists())
+
+  def test_manual_expiry_waits_for_chart_selection_to_regenerate(self):
+    saved_options = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '1',
+    })
+    self.assertEqual(saved_options['status'], 303)
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+      b'config.yaml').hexdigest()[:16]
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.png'
+    chart.write_bytes(b'fake image')
+
+    with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
+        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0, 60, 60, 61, 61, 61)):
+      self.request('/')
+      expired = self.request('/?chart=1')
+      selected = self.request('/?chart=1&select=1')
+
+    self.assertIn('data-seconds="0">00:00</span>', expired['body'])
+    self.assertIn('const reloadWhenExpired = false;', expired['body'])
+    self.assertEqual(generate_plots.call_count, 2)
+    self.assertIn('data-seconds="60">01:00</span>', selected['body'])
 
   def test_configuration_page_shows_selected_yaml(self):
     inline_config = self.directory / 'inline.yaml'
