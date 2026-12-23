@@ -831,9 +831,9 @@ def _render_model_editor(selected_config: str, section: str, value: Any,
         <input type="hidden" name="section" value="{escape(section, quote=True)}">
         <div class="model-fields">
           <label>Start date<input type="date" name="model_start_date" value="{escape(values['start_date'], quote=True)}" required></label>
+          <label>Days into future<input type="number" name="model_days_into_future" min="0" step="1" value="{escape(values['days_into_future'], quote=True)}" required></label>
           <label>Time-step value<input type="number" name="model_timedelta_value" min="1" step="1" value="{escape(values['timedelta_value'], quote=True)}" required></label>
           <label>Time-step unit<select name="model_timedelta_unit" required>{_model_time_unit_options(values['timedelta_unit'])}</select></label>
-          <label>Days into future<input type="number" name="model_days_into_future" min="0" step="1" value="{escape(values['days_into_future'], quote=True)}" required></label>
           <label class="checkbox-label">Corrected standard deviation<input type="checkbox" name="model_corrected_std_dev" value="true"{corrected_checked}></label>
         </div>
         <fieldset class="model-events">
