@@ -1,5 +1,6 @@
-from io import BytesIO, StringIO
+from datetime import datetime, timezone
 import hashlib
+from io import BytesIO, StringIO
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ import yaml
 
 from parser.yaml_parser import YAMLparser
 from webGUI.dose_editor import (DoseStore, _available_drug_names, _configured_plot_titles,
-                                _generate_plots, create_app)
+                                _generate_plots, _prune_backups, create_app)
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -603,18 +604,28 @@ doses:
     self.assertIn('<option value="150">150%</option>', page['body'])
     self.assertIn('<option value="200">200%</option>', page['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', page['body'])
+    self.assertIn('name="backup_copies" min="1"', page['body'])
+    self.assertIn('name="daily_backup_days" min="0"', page['body'])
+    self.assertIn('name="weekly_backup_weeks" min="0"', page['body'])
+    self.assertIn('name="monthly_backup_months" min="0"', page['body'])
 
     saved = self.request('/options', 'POST', {
       'config': 'config.yaml',
       'cache_minutes': '5',
       'auto_regenerate': 'on',
       'chart_size': '150',
+      'backup_copies': '3',
+      'daily_backup_days': '7',
+      'weekly_backup_weeks': '4',
+      'monthly_backup_months': '12',
     })
 
     self.assertEqual(saved['status'], 303)
     settings_path = self.app.config['options_path']
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
-                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150})
+                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150,
+                      'backup_copies': 3, 'daily_backup_days': 7,
+                      'weekly_backup_weeks': 4, 'monthly_backup_months': 12})
     self.set_app(create_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
@@ -633,6 +644,104 @@ doses:
     self.assertIn('class="selected-chart-container" style="width: 150%"><img class="selected-chart"',
                   dashboard['body'])
     self.assertIn('alt="Full View"><div class="plot-controls">', dashboard['body'])
+
+  def test_existing_options_without_backup_retention_use_defaults(self):
+    settings_path = self.app.config['options_path']
+    settings_path.write_text(
+      '{"cache_minutes": 5, "auto_regenerate": false, "chart_size": 125}\n',
+      encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    page = self.request('/options')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('name="backup_copies" min="1" max="9999" step="1" value="10"', page['body'])
+    self.assertIn('name="daily_backup_days" min="0" max="9999" step="1" value="7"', page['body'])
+    self.assertIn('name="weekly_backup_weeks" min="0" max="9999" step="1" value="4"', page['body'])
+    self.assertIn('name="monthly_backup_months" min="0" max="9999" step="1" value="12"', page['body'])
+
+  def test_backup_retention_keeps_recent_daily_weekly_and_monthly_copies(self):
+    target_path = self.directory / 'retained.yaml'
+    now = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
+    backup_times = (
+      datetime(2026, 12, 24, 12, tzinfo=timezone.utc),
+      datetime(2026, 12, 24, 10, tzinfo=timezone.utc),
+      datetime(2026, 12, 23, 10, tzinfo=timezone.utc),
+      datetime(2026, 12, 20, 10, tzinfo=timezone.utc),
+      datetime(2026, 12, 1, 10, tzinfo=timezone.utc),
+      datetime(2026, 11, 15, 10, tzinfo=timezone.utc),
+      datetime(2026, 10, 15, 10, tzinfo=timezone.utc),
+    )
+    backups = []
+    for backup_time in backup_times:
+      stamp = backup_time.strftime('%Y%m%dT%H%M%S.%f%z')
+      backup_path = target_path.with_name(f'{target_path.name}.backup-{stamp}')
+      backup_path.write_text('old copy', encoding='utf-8')
+      backups.append(backup_path)
+
+    _prune_backups(target_path, {
+      'backup_copies': 1,
+      'daily_backup_days': 2,
+      'weekly_backup_weeks': 2,
+      'monthly_backup_months': 2,
+    }, now)
+
+    self.assertEqual({path for path in backups if path.exists()},
+                     {backups[0], backups[2], backups[3], backups[5]})
+
+  def test_dose_save_applies_configured_backup_count(self):
+    self.output_path.write_text('hc:\n  - {date: 2026-12-20, time: "08:00", dose: 5}\n',
+                                encoding='utf-8')
+    for index in range(3):
+      backup_path = self.output_path.with_name(
+        f'{self.output_path.name}.backup-2026122{index + 1}T080000.000000+0000')
+      backup_path.write_text(f'old version {index}', encoding='utf-8')
+    options = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '2',
+      'chart_size': '100',
+      'backup_copies': '1',
+      'daily_backup_days': '0',
+      'weekly_backup_weeks': '0',
+      'monthly_backup_months': '0',
+    })
+
+    saved = self.request('/save', 'POST', {
+      'config': 'config.yaml',
+      'mode': 'add',
+      'drug': 'hc',
+      'date': '2026-12-23',
+      'time': '07:15',
+      'dose': '2.5',
+    })
+
+    self.assertEqual(options['status'], 303)
+    self.assertEqual(saved['status'], 303)
+    self.assertEqual(len(list(self.directory.glob('doses.yaml.backup-*'))), 1)
+
+  def test_invalid_backup_retention_settings_are_rejected(self):
+    for field, value, message in (
+      ('backup_copies', '0', 'Recent backup copies must be between 1 and 9999'),
+      ('daily_backup_days', '-1', 'Daily backup days must be a whole number between 0 and 9999'),
+      ('weekly_backup_weeks', '10000', 'Weekly backup weeks must be between 0 and 9999'),
+      ('monthly_backup_months', 'many', 'Monthly backup months must be a whole number between 0 and 9999'),
+    ):
+      with self.subTest(field=field):
+        form = {
+          'config': 'config.yaml',
+          'cache_minutes': '2',
+          'chart_size': '100',
+          'backup_copies': '2',
+          'daily_backup_days': '7',
+          'weekly_backup_weeks': '4',
+          'monthly_backup_months': '12',
+        }
+        form[field] = value
+        response = self.request('/options', 'POST', form)
+
+        self.assertEqual(response['status'], 400)
+        self.assertIn(message, response['body'])
+        self.assertFalse(self.app.config['options_path'].exists())
 
   def test_invalid_cache_lifetime_is_rejected(self):
     response = self.request('/options', 'POST', {

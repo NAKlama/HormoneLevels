@@ -25,6 +25,19 @@ TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
 PLOT_CACHE_MINUTES_MAX = 1440
 CHART_SIZE_OPTIONS = (50, 75, 100, 125, 150, 200)
+BACKUP_RETENTION_MAX = 9999
+BACKUP_RETENTION_DEFAULTS = {
+  'backup_copies': 10,
+  'daily_backup_days': 7,
+  'weekly_backup_weeks': 4,
+  'monthly_backup_months': 12,
+}
+BACKUP_RETENTION_FIELDS = (
+  ('backup_copies', 'Recent backup copies', 1),
+  ('daily_backup_days', 'Daily backup days', 0),
+  ('weekly_backup_weeks', 'Weekly backup weeks', 0),
+  ('monthly_backup_months', 'Monthly backup months', 0),
+)
 DRUG_LINE_STYLE_OPTIONS = (
   ('solid', 'Solid'),
   ('dashed', 'Dashed'),
@@ -254,7 +267,74 @@ def _sort_doses(doses: Dict[str, list]) -> None:
     drug_doses.sort(key=lambda item: (item['date'], item['time']))
 
 
-def _write_yaml_with_backup(path: Path, data: Any) -> Optional[Path]:
+def _backup_timestamp(path: Path, original_path: Path) -> Optional[datetime]:
+  prefix = f'{original_path.name}.backup-'
+  if not path.name.startswith(prefix):
+    return None
+  match = re.fullmatch(r'(\d{8}T\d{6}\.\d{6}[+-]\d{4})(?:-\d+)?', path.name[len(prefix):])
+  if match is None:
+    return None
+  try:
+    return datetime.strptime(match.group(1), '%Y%m%dT%H%M%S.%f%z').astimezone()
+  except ValueError:
+    return None
+
+
+def _prune_backups(path: Path, settings: Optional[Dict[str, int]] = None,
+                   now: Optional[datetime] = None) -> None:
+  retention = dict(BACKUP_RETENTION_DEFAULTS)
+  if settings is not None:
+    retention.update(settings)
+  now = now or datetime.now().astimezone()
+  if now.tzinfo is None:
+    now = now.astimezone()
+  current_date = now.astimezone().date()
+  backups = []
+  for candidate in path.parent.iterdir():
+    if not candidate.is_file():
+      continue
+    timestamp = _backup_timestamp(candidate, path)
+    if timestamp is not None:
+      backups.append((candidate, timestamp))
+  backups.sort(key=lambda item: (item[1], item[0].name), reverse=True)
+  keep = {backup_path for backup_path, _ in backups[:max(1, retention['backup_copies'])]}
+
+  retained_days = set()
+  for backup_path, timestamp in backups:
+    backup_date = timestamp.date()
+    age_days = (current_date - backup_date).days
+    if (0 <= age_days < retention['daily_backup_days']
+        and backup_date not in retained_days):
+      keep.add(backup_path)
+      retained_days.add(backup_date)
+
+  current_week = current_date - timedelta(days=current_date.weekday())
+  retained_weeks = set()
+  for backup_path, timestamp in backups:
+    backup_date = timestamp.date()
+    backup_week = backup_date - timedelta(days=backup_date.weekday())
+    age_weeks = (current_week - backup_week).days // 7
+    if 0 <= age_weeks < retention['weekly_backup_weeks'] and backup_week not in retained_weeks:
+      keep.add(backup_path)
+      retained_weeks.add(backup_week)
+
+  current_month = current_date.year * 12 + current_date.month
+  retained_months = set()
+  for backup_path, timestamp in backups:
+    backup_date = timestamp.date()
+    backup_month = backup_date.year * 12 + backup_date.month
+    age_months = current_month - backup_month
+    if 0 <= age_months < retention['monthly_backup_months'] and backup_month not in retained_months:
+      keep.add(backup_path)
+      retained_months.add(backup_month)
+
+  for backup_path, _ in backups:
+    if backup_path not in keep:
+      backup_path.unlink()
+
+
+def _write_yaml_with_backup(path: Path, data: Any,
+                            backup_settings: Optional[Dict[str, int]] = None) -> Optional[Path]:
   path.parent.mkdir(parents=True, exist_ok=True)
   temporary_path = None
   backup_path = None
@@ -273,6 +353,8 @@ def _write_yaml_with_backup(path: Path, data: Any) -> Optional[Path]:
       shutil.copy2(path, backup_path)
       os.chmod(temporary_path, path.stat().st_mode)
     os.replace(temporary_path, path)
+    if backup_path is not None:
+      _prune_backups(path, backup_settings)
     return backup_path
   finally:
     if temporary_path is not None and temporary_path.exists():
@@ -293,8 +375,12 @@ def _write_new_yaml(path: Path, data: Any) -> None:
 
 
 class DoseStore:
-  def __init__(self, config_path: Path, output_path: Optional[Path] = None):
+  def __init__(self, config_path: Path, output_path: Optional[Path] = None,
+               backup_settings: Optional[Dict[str, int]] = None):
     self.config_path = Path(config_path).expanduser().resolve()
+    self.backup_settings = dict(BACKUP_RETENTION_DEFAULTS)
+    if backup_settings is not None:
+      self.backup_settings.update(backup_settings)
     config = _read_yaml(self.config_path)
     configured_file = _configured_dose_file(self.config_path, config)
     self.dose_section = 'doses' if 'doses' in config or 'dose' not in config else 'dose'
@@ -443,7 +529,7 @@ class DoseStore:
       config = _read_yaml(self.config_path)
       config[self.dose_section] = serialized
       serialized = config
-    _write_yaml_with_backup(self.output_path, serialized)
+    _write_yaml_with_backup(self.output_path, serialized, self.backup_settings)
 
 
 def _render_layout(page: str, title: str, content: str, config_files: Dict[str, Path],
@@ -1784,7 +1870,6 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     if isinstance(candidate.get('drugs'), dict) and candidate['drugs']:
       config_files[path.name] = resolved_path
   config_files.setdefault(default_config, default_config_path)
-  default_store = DoseStore(default_config_path, output_path)
   plot_tempdir = tempfile.TemporaryDirectory(prefix='hormone-levels-')
   plot_root = Path(plot_tempdir.name)
   config_ids = {name: hashlib.sha256(name.encode('utf-8')).hexdigest()[:16] for name in config_files}
@@ -1797,6 +1882,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     'cache_minutes': PLOT_CACHE_SECONDS // 60,
     'auto_regenerate': True,
     'chart_size': 100,
+    **BACKUP_RETENTION_DEFAULTS,
   }
 
   def load_plot_settings() -> Dict[str, Any]:
@@ -1809,19 +1895,29 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     cache_minutes = settings.get('cache_minutes')
     auto_regenerate = settings.get('auto_regenerate')
     chart_size = settings.get('chart_size', default_settings['chart_size'])
+    backup_settings = {
+      name: settings.get(name, default_settings[name])
+      for name, _, _ in BACKUP_RETENTION_FIELDS
+    }
     if (isinstance(cache_minutes, bool) or not isinstance(cache_minutes, int)
         or not 1 <= cache_minutes <= PLOT_CACHE_MINUTES_MAX
         or not isinstance(auto_regenerate, bool)
         or isinstance(chart_size, bool) or not isinstance(chart_size, int)
-        or chart_size not in CHART_SIZE_OPTIONS):
+        or chart_size not in CHART_SIZE_OPTIONS
+        or any(isinstance(backup_settings[name], bool)
+             or not isinstance(backup_settings[name], int)
+             or not minimum <= backup_settings[name] <= BACKUP_RETENTION_MAX
+             for name, _, minimum in BACKUP_RETENTION_FIELDS)):
       return dict(default_settings)
     return {
       'cache_minutes': cache_minutes,
       'auto_regenerate': auto_regenerate,
       'chart_size': chart_size,
+      **backup_settings,
     }
 
   plot_settings = load_plot_settings()
+  default_store = DoseStore(default_config_path, output_path, plot_settings)
   settings_lock = Lock()
 
   def get_plot_settings() -> Dict[str, Any]:
@@ -1967,7 +2063,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     path = config_files.get(config_name)
     if path is None:
       raise ValueError("Choose a configuration file from the configured list")
-    return DoseStore(path, output_path)
+    return DoseStore(path, output_path, get_plot_settings())
 
   def choose_config(page: str):
     selected_config = request.query.get('config') or default_config
@@ -1987,13 +2083,16 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                           error: Optional[str] = None, saved: bool = False,
                           cache_minutes: Optional[str] = None,
                           auto_regenerate: Optional[bool] = None,
-                          chart_size: Optional[str] = None) -> str:
+                          chart_size: Optional[str] = None,
+                          backup_values: Optional[Dict[str, str]] = None) -> str:
     if cache_minutes is None:
       cache_minutes = str(settings['cache_minutes'])
     if auto_regenerate is None:
       auto_regenerate = settings['auto_regenerate']
     if chart_size is None:
       chart_size = str(settings['chart_size'])
+    if backup_values is None:
+      backup_values = {name: str(settings[name]) for name, _, _ in BACKUP_RETENTION_FIELDS}
     message = ''
     if error:
       message = f'<p class="error" role="alert">{escape(error)}</p>'
@@ -2015,13 +2114,18 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     <label class="chart-size-field">Selected chart width
       <select name="chart_size">{chart_size_options}</select>
     </label>
+    {''.join(
+      f'<label>{label}<input type="number" name="{name}" min="{minimum}" '
+      f'max="{BACKUP_RETENTION_MAX}" step="1" value="{escape(backup_values[name], quote=True)}" required></label>'
+      for name, label, minimum in BACKUP_RETENTION_FIELDS
+    )}
     <div class="repeat-option"><label class="checkbox-label">
       <input type="checkbox" name="auto_regenerate" value="on"{checked}>
       Automatically regenerate and reload pictures when they expire
     </label></div>
     <div class="form-actions"><button type="submit">Save options</button></div>
   </form>
-  <p>With automatic regeneration off, expired pictures stay available until you select a chart or regenerate them manually.</p>'''
+  <p>With automatic regeneration off, expired pictures stay available until you select a chart or regenerate them manually. Keep at least one recent backup; set a daily, weekly, or monthly period to 0 to disable that archive tier.</p>'''
     return _render_layout('options', 'Options', content, config_files, selected_config)
 
   @app.get('/options')
@@ -2042,7 +2146,12 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  error='Choose a configuration file from the configured list')
     cache_minutes = request.forms.get('cache_minutes', '').strip()
     auto_regenerate = request.forms.get('auto_regenerate') == 'on'
-    chart_size = request.forms.get('chart_size', str(get_plot_settings()['chart_size'])).strip()
+    current_settings = get_plot_settings()
+    chart_size = request.forms.get('chart_size', str(current_settings['chart_size'])).strip()
+    backup_values = {
+      name: request.forms.get(name, str(current_settings[name])).strip()
+      for name, _, _ in BACKUP_RETENTION_FIELDS
+    }
     try:
       if not re.fullmatch(r'[1-9]\d*', cache_minutes):
         raise ValueError('Cache lifetime must be a positive whole number of minutes')
@@ -2051,10 +2160,20 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         raise ValueError(f'Cache lifetime must not exceed {PLOT_CACHE_MINUTES_MAX} minutes')
       if chart_size not in {str(size) for size in CHART_SIZE_OPTIONS}:
         raise ValueError('Chart width must be one of: 50%, 75%, 100%, 125%, 150%, or 200%')
+      backup_settings = {}
+      for name, label, minimum in BACKUP_RETENTION_FIELDS:
+        value = backup_values[name]
+        if not re.fullmatch(r'\d+', value):
+          raise ValueError(f'{label} must be a whole number between {minimum} and {BACKUP_RETENTION_MAX}')
+        number = int(value)
+        if not minimum <= number <= BACKUP_RETENTION_MAX:
+          raise ValueError(f'{label} must be between {minimum} and {BACKUP_RETENTION_MAX}')
+        backup_settings[name] = number
       settings = {
         'cache_minutes': minutes_value,
         'auto_regenerate': auto_regenerate,
         'chart_size': int(chart_size),
+        **backup_settings,
       }
       save_plot_settings(settings)
     except ValueError as error:
@@ -2062,14 +2181,16 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return render_options_page(selected_config, get_plot_settings(), error=str(error),
                                  cache_minutes=cache_minutes,
                                  auto_regenerate=auto_regenerate,
-                                 chart_size=chart_size)
+                                 chart_size=chart_size,
+                                 backup_values=backup_values)
     except OSError as error:
       response.status = 500
       return render_options_page(selected_config, get_plot_settings(),
                                  error=f'Could not save options: {error}',
                                  cache_minutes=cache_minutes,
                                  auto_regenerate=auto_regenerate,
-                                 chart_size=chart_size)
+                                 chart_size=chart_size,
+                                 backup_values=backup_values)
     return redirect(f'/options?{urlencode({"config": selected_config, "saved": "1"})}', code=303)
 
   @app.get('/')
@@ -2248,7 +2369,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       file_reference = Path(os.path.relpath(target_path.resolve(), PROJECT_ROOT)).as_posix()
       config_data[section] = {'file': file_reference}
       try:
-        _write_yaml_with_backup(config_path, config_data)
+        _write_yaml_with_backup(config_path, config_data, get_plot_settings())
       except BaseException:
         target_path.unlink(missing_ok=True)
         raise
@@ -2290,7 +2411,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         integrated_doses[drug].extend(deepcopy(records))
       _parse_configuration_section('doses', yaml.safe_dump(integrated_doses, sort_keys=False))
       config_data[section] = integrated_doses
-      _write_yaml_with_backup(config_path, config_data)
+      _write_yaml_with_backup(config_path, config_data, get_plot_settings())
     except (ValueError, OSError) as error:
       response.status = 400 if isinstance(error, ValueError) else 500
       return render_dose_storage_error(config_path, selected_config, error)
@@ -2329,7 +2450,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         config_data.pop(section, None)
       else:
         config_data[section] = updated_section
-      _write_yaml_with_backup(config_path, config_data)
+      _write_yaml_with_backup(config_path, config_data, get_plot_settings())
     except (ValueError, OSError) as error:
       response.status = 400 if isinstance(error, ValueError) else 500
       try:

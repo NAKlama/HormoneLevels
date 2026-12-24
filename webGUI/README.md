@@ -20,9 +20,9 @@ from 1 minute to 24 hours and whether the Overview automatically regenerates
 and reloads charts at expiry. Options also lets you set the selected chart width
 to 50%, 75%, 100%, 125%, 150%, or 200% of the available space. With automatic
 regeneration off, expired charts remain available until selecting a chart or
-using the refresh button. Settings are saved in
-`.hormone_levels_webgui.json` beside the configurations. Saving a dose or
-changing its commented status clears that configuration's chart cache and
+using the refresh button. Options also controls backup retention. Settings are
+saved in `.hormone_levels_webgui.json` beside the configurations. Saving a dose
+or changing its commented status clears that configuration's chart cache and
 regenerates the currently selected graph first, then regenerates the remaining
 graphs in the background.
 Commented doses are stored with `commented: true`, displayed in gray, and
@@ -61,5 +61,9 @@ configuration. Use `--output`,
 unless explicitly configured otherwise.
 
 Before replacing an existing configuration or dose file, the app saves a copy
-beside it as `<filename>.backup-<timestamp>`. New files have no previous version
-to back up.
+beside it as `<filename>.backup-<timestamp>`. Options controls how many recent
+copies to keep (10 by default), plus daily copies for 7 days, weekly copies for
+4 weeks, and monthly copies for 12 months. Each period retains the newest copy
+in each calendar day, week, or month within its window; set a period to 0 to
+disable that archive tier. At least one recent copy is always retained. New
+files have no previous version to back up.
