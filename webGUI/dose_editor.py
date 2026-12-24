@@ -1971,7 +1971,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   plot_directories = {name: plot_root / config_ids[name] for name in config_files}
   app = Bottle()
   app.config['plot_tempdir'] = plot_tempdir
-  settings_path = config_directory / '.hormone_levels_webgui.json'
+  settings_path = config_directory / 'webGUI.yaml'
+  legacy_settings_path = config_directory / '.hormone_levels_webgui.json'
   app.config['options_path'] = settings_path
   default_settings = {
     'cache_minutes': PLOT_CACHE_SECONDS // 60,
@@ -1982,8 +1983,11 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
 
   def load_plot_settings() -> Dict[str, Any]:
     try:
-      settings = json.loads(settings_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+      if settings_path.exists():
+        settings = yaml.safe_load(settings_path.read_text(encoding='utf-8'))
+      else:
+        settings = json.loads(legacy_settings_path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, yaml.YAMLError):
       return dict(default_settings)
     if not isinstance(settings, dict):
       return dict(default_settings)
@@ -2026,8 +2030,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                        prefix='.hormone-levels-options-', suffix='.tmp',
                                        delete=False) as settings_file:
         temporary_path = Path(settings_file.name)
-        json.dump(settings, settings_file, indent=2)
-        settings_file.write('\n')
+        yaml.safe_dump(settings, settings_file, sort_keys=False, allow_unicode=True)
       temporary_path.replace(settings_path)
     except OSError:
       if temporary_path is not None:

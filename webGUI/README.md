@@ -28,7 +28,9 @@ and reloads charts at expiry. Options also lets you set the selected chart width
 to 50%, 75%, 100%, 125%, 150%, or 200% of the available space. With automatic
 regeneration off, expired charts remain available until selecting a chart or
 using the refresh button. Options also controls backup retention. Settings are
-saved in `.hormone_levels_webgui.json` beside the configurations. Saving a dose
+saved in `webGUI.yaml` in the configuration directory. Existing settings in the
+former `.hormone_levels_webgui.json` file are loaded as a migration fallback and
+written to `webGUI.yaml` when next saved. Saving a dose
 or changing its commented status clears that configuration's chart cache and
 regenerates the currently selected graph first, then regenerates the remaining
 graphs in the background.

@@ -627,6 +627,7 @@ doses:
 
     self.assertEqual(saved['status'], 303)
     settings_path = self.app.config['options_path']
+    self.assertEqual(settings_path.name, 'webGUI.yaml')
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
                      {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150,
                       'backup_copies': 3, 'daily_backup_days': 7,
@@ -649,6 +650,36 @@ doses:
     self.assertIn('class="selected-chart-container" style="width: 150%"><img class="selected-chart"',
                   dashboard['body'])
     self.assertIn('alt="Full View"><div class="plot-controls">', dashboard['body'])
+
+  def test_existing_json_options_are_loaded_and_saved_as_yaml(self):
+    legacy_settings_path = self.directory / '.hormone_levels_webgui.json'
+    legacy_settings_path.write_text(
+      '{"cache_minutes": 5, "auto_regenerate": false, "chart_size": 125}\n',
+      encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    page = self.request('/options')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('value="5" required', page['body'])
+    self.assertIn('<option value="125" selected>125%</option>', page['body'])
+
+    saved = self.request('/options', 'POST', {
+      'config': 'config.yaml',
+      'cache_minutes': '5',
+      'chart_size': '125',
+      'backup_copies': '10',
+      'daily_backup_days': '7',
+      'weekly_backup_weeks': '4',
+      'monthly_backup_months': '12',
+    })
+
+    self.assertEqual(saved['status'], 303)
+    settings_path = self.directory / 'webGUI.yaml'
+    self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
+                     {'cache_minutes': 5, 'auto_regenerate': False, 'chart_size': 125,
+                      'backup_copies': 10, 'daily_backup_days': 7,
+                      'weekly_backup_weeks': 4, 'monthly_backup_months': 12})
 
   def test_existing_options_without_backup_retention_use_defaults(self):
     settings_path = self.app.config['options_path']
