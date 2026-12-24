@@ -6,7 +6,6 @@ from math import sqrt
 class SizedPot(object):
   size: int
   data: List[float]
-  sum: float
 
   def __init__(self, size: int):
     self.size = size
