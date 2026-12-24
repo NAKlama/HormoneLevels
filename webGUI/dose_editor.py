@@ -268,7 +268,7 @@ def _sort_doses(doses: Dict[str, list]) -> None:
 
 
 def _backup_timestamp(path: Path, original_path: Path) -> Optional[datetime]:
-  prefix = f'{original_path.name}.backup-'
+  prefix = f'.{original_path.name}.backup-'
   if not path.name.startswith(prefix):
     return None
   match = re.fullmatch(r'(\d{8}T\d{6}\.\d{6}[+-]\d{4})(?:-\d+)?', path.name[len(prefix):])
@@ -345,10 +345,10 @@ def _write_yaml_with_backup(path: Path, data: Any,
       yaml.safe_dump(data, output, sort_keys=False, allow_unicode=True)
     if path.exists():
       timestamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S.%f%z')
-      backup_path = path.with_name(f'{path.name}.backup-{timestamp}')
+      backup_path = path.with_name(f'.{path.name}.backup-{timestamp}')
       suffix = 1
       while backup_path.exists():
-        backup_path = path.with_name(f'{path.name}.backup-{timestamp}-{suffix}')
+        backup_path = path.with_name(f'.{path.name}.backup-{timestamp}-{suffix}')
         suffix += 1
       shutil.copy2(path, backup_path)
       os.chmod(temporary_path, path.stat().st_mode)

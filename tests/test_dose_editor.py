@@ -388,7 +388,7 @@ doses:
     self.assertEqual(saved_config['model']['start_date'].isoformat(), '2026-12-01')
     self.assertEqual(len(saved_config['doses']['dex']), 2)
     self.assertFalse(self.output_path.exists())
-    backups = list(self.directory.glob('inline.yaml.backup-*'))
+    backups = list(self.directory.glob('.inline.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
     with backups[0].open(encoding='utf-8') as backup_file:
       self.assertEqual(yaml.safe_load(backup_file)['doses']['dex'][0]['dose'], 5)
@@ -427,7 +427,7 @@ doses:
       saved_doses = yaml.safe_load(doses_file)
     self.assertEqual(len(saved_doses['hc']), 2)
     self.assertFalse(self.output_path.exists())
-    backups = list(self.directory.glob('external-doses.yaml.backup-*'))
+    backups = list(self.directory.glob('.external-doses.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
     with backups[0].open(encoding='utf-8') as backup_file:
       self.assertEqual(len(yaml.safe_load(backup_file)['hc']), 1)
@@ -675,7 +675,7 @@ doses:
     backups = []
     for backup_time in backup_times:
       stamp = backup_time.strftime('%Y%m%dT%H%M%S.%f%z')
-      backup_path = target_path.with_name(f'{target_path.name}.backup-{stamp}')
+      backup_path = target_path.with_name(f'.{target_path.name}.backup-{stamp}')
       backup_path.write_text('old copy', encoding='utf-8')
       backups.append(backup_path)
 
@@ -694,7 +694,7 @@ doses:
                                 encoding='utf-8')
     for index in range(3):
       backup_path = self.output_path.with_name(
-        f'{self.output_path.name}.backup-2026122{index + 1}T080000.000000+0000')
+        f'.{self.output_path.name}.backup-2026122{index + 1}T080000.000000+0000')
       backup_path.write_text(f'old version {index}', encoding='utf-8')
     options = self.request('/options', 'POST', {
       'config': 'config.yaml',
@@ -717,7 +717,7 @@ doses:
 
     self.assertEqual(options['status'], 303)
     self.assertEqual(saved['status'], 303)
-    self.assertEqual(len(list(self.directory.glob('doses.yaml.backup-*'))), 1)
+    self.assertEqual(len(list(self.directory.glob('.doses.yaml.backup-*'))), 1)
 
   def test_invalid_backup_retention_settings_are_rejected(self):
     for field, value, message in (
@@ -858,9 +858,9 @@ model:
     self.assertEqual(parser.drugs['hc']['color'], '#1a2b3c')
     self.assertEqual(parser.drugs['hc']['linestyle'], 'dashed')
     self.assertEqual(len(updated['doses']['hc']), 1)
-    backups = list(self.directory.glob('config.yaml.backup-*'))
+    backups = list(self.directory.glob('.config.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
-    self.assertRegex(backups[0].name, r'config\.yaml\.backup-\d{8}T\d{6}\.\d{6}[+-]\d{4}')
+    self.assertRegex(backups[0].name, r'\.config\.yaml\.backup-\d{8}T\d{6}\.\d{6}[+-]\d{4}')
     self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
     saved_page = self.request(location)
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved_page['body'])
@@ -893,7 +893,7 @@ model:
       'date': '2026-12-21', 'time': '08:00', 'dose': 10.0,
       'repeat': {'unit': 'day', 'value': 1, 'count': 2},
     }])
-    backups = list(self.directory.glob('config.yaml.backup-*'))
+    backups = list(self.directory.glob('.config.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
     self.assertEqual(backups[0].read_text(encoding='utf-8'), original_config)
 
@@ -965,7 +965,7 @@ model:
       {'date': '2026-12-21', 'time': '08:00', 'dose': 10.0},
     ])
     self.assertTrue(external_path.exists())
-    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+    self.assertEqual(len(list(self.directory.glob('.config.yaml.backup-*'))), 1)
 
   def test_implicit_sibling_dose_file_can_be_reintegrated(self):
     config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
@@ -1007,7 +1007,7 @@ model:
       })
       self.assertEqual(rejected['status'], 400)
       self.assertEqual(nested_config_path.read_text(encoding='utf-8'), original_config)
-      self.assertEqual(list(nested_directory.glob('config.yaml.backup-*')), [])
+      self.assertEqual(list(nested_directory.glob('.config.yaml.backup-*')), [])
     self.assertFalse((self.directory / 'outside.yaml').exists())
 
   def test_model_section_has_structured_fields(self):
@@ -1095,7 +1095,7 @@ model:
     self.assertEqual(parser.graph['plots'][1]['y_window'], (-1.5, 10.5))
     self.assertEqual(parser.graph['bands'][0]['alpha'], 0.1)
     self.assertIsNone(parser.graph['bands'][1]['alpha'])
-    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+    self.assertEqual(len(list(self.directory.glob('.config.yaml.backup-*'))), 1)
 
   def test_invalid_graph_section_is_not_saved_or_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
@@ -1116,7 +1116,7 @@ model:
     self.assertIn('id="configuration-tab-2" role="tab" aria-selected="true"', saved['body'])
     self.assertIn('name="graph_y_min" step="any" value="10"', saved['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
-    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+    self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
   def test_model_section_saves_data_accepted_by_parse_model(self):
     saved = self.request('/configuration/save', 'POST', {
@@ -1143,7 +1143,7 @@ model:
     self.assertTrue(parser.model['corrected_std_dev'])
     self.assertEqual(parser.model['events'][0]['event_date'].isoformat(), '2026-12-10')
     self.assertEqual(parser.model['events'][0]['transition'].days, 14)
-    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+    self.assertEqual(len(list(self.directory.glob('.config.yaml.backup-*'))), 1)
 
   def test_invalid_model_section_is_not_saved_or_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
@@ -1161,7 +1161,7 @@ model:
     self.assertIn('Model start date must use YYYY-MM-DD format', saved['body'])
     self.assertIn('id="configuration-tab-1" role="tab" aria-selected="true"', saved['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
-    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+    self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
     too_large = self.request('/configuration/save', 'POST', {
       'config': 'config.yaml',
@@ -1175,7 +1175,7 @@ model:
     self.assertEqual(too_large['status'], 400)
     self.assertIn('Model time-step duration is too large', too_large['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
-    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+    self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
   def test_invalid_configuration_section_is_not_saved_or_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
@@ -1192,7 +1192,7 @@ model:
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true"', saved['body'])
     self.assertIn('id="configuration-panel-0" role="tabpanel" aria-labelledby="configuration-tab-0">', saved['body'])
     self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
-    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+    self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
   def test_invalid_drug_factors_are_rejected(self):
     for factor in ('0', '-1', 'NaN', 'not-a-number'):
@@ -1207,7 +1207,7 @@ model:
 
         self.assertEqual(response['status'], 400)
         self.assertIn('must be a positive number', response['body'])
-        self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+        self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
   def test_invalid_drug_plot_styles_are_rejected(self):
     for field, value, message in (
@@ -1226,7 +1226,7 @@ model:
 
         self.assertEqual(response['status'], 400)
         self.assertIn(message, response['body'])
-        self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+        self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
   def test_duplicate_drug_keys_are_rejected(self):
     response = self.request('/configuration/save', 'POST', {
@@ -1239,7 +1239,7 @@ model:
 
     self.assertEqual(response['status'], 400)
     self.assertIn('must be unique', response['body'])
-    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+    self.assertEqual(list(self.directory.glob('.config.yaml.backup-*')), [])
 
 
 if __name__ == '__main__':

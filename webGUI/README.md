@@ -60,10 +60,10 @@ configuration. Use `--output`,
 `--host`, and `--port` to override the defaults. The server binds to localhost
 unless explicitly configured otherwise.
 
-Before replacing an existing configuration or dose file, the app saves a copy
-beside it as `<filename>.backup-<timestamp>`. Options controls how many recent
-copies to keep (10 by default), plus daily copies for 7 days, weekly copies for
-4 weeks, and monthly copies for 12 months. Each period retains the newest copy
-in each calendar day, week, or month within its window; set a period to 0 to
-disable that archive tier. At least one recent copy is always retained. New
-files have no previous version to back up.
+Before replacing an existing configuration or dose file, the app saves a hidden
+copy beside it as `.<filename>.backup-<timestamp>`. Options controls how many
+recent copies to keep (10 by default), plus daily copies for 7 days, weekly
+copies for 4 weeks, and monthly copies for 12 months. Each period retains the
+newest copy in each calendar day, week, or month within its window; set a period
+to 0 to disable that archive tier. At least one recent copy is always retained.
+New files have no previous version to back up.
