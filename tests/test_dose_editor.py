@@ -1322,7 +1322,8 @@ model:
     self.assertEqual(archived['status'], 303)
     archived_location = urlsplit(dict(archived['headers'])['Location'])
     self.assertEqual(archived_location.path, '/configuration')
-    self.assertEqual(archived_location.query, 'config=other.yaml&archived=1')
+    self.assertEqual(archived_location.query,
+                     'config=other.yaml&archived=1&files_tab=archive')
     archive_path = self.directory / 'archive' / 'config.yaml'
     self.assertTrue(archive_path.is_file())
     self.assertFalse(self.config_path.exists())
@@ -1340,6 +1341,72 @@ model:
     self.assertFalse((self.directory / 'archive' / 'config.yaml').exists())
     self.assertIn('At least one active configuration must remain', archived['body'])
 
+  def test_configuration_file_tabs_list_and_restore_archived_yaml(self):
+    archive_directory = self.directory / 'archive'
+    archive_directory.mkdir()
+    archived_path = archive_directory / 'retired.yaml'
+    archived_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.set_app(self.make_app(self.config_path, self.output_path))
+
+    page = self.request('/configuration?files_tab=archive')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('>Configuration</button>', page['body'])
+    self.assertIn('>Archive</button>', page['body'])
+    self.assertIn('id="configuration-files-tab-1" role="tab" aria-selected="true"',
+                  page['body'])
+    self.assertIn('id="configuration-files-panel-0" role="tabpanel" aria-labelledby="configuration-files-tab-0" hidden',
+                  page['body'])
+    self.assertIn('retired.yaml', page['body'])
+    self.assertIn('action="/configuration/restore"', page['body'])
+
+    restored = self.request('/configuration/restore', 'POST', {
+      'config': 'config.yaml',
+      'filename': 'retired.yaml',
+    })
+
+    self.assertEqual(restored['status'], 303)
+    location = urlsplit(dict(restored['headers'])['Location'])
+    self.assertEqual(location.path, '/configuration')
+    self.assertEqual(location.query, 'config=retired.yaml&restored=1&files_tab=archive')
+    self.assertTrue((self.directory / 'retired.yaml').is_file())
+    self.assertFalse(archived_path.exists())
+    restored_page = self.request(dict(restored['headers'])['Location'])
+    self.assertIn('Configuration restored.', restored_page['body'])
+    self.assertIn('<option value="retired.yaml" selected>', restored_page['body'])
+    self.assertNotIn('name="filename" value="retired.yaml"', restored_page['body'])
+
+  def test_configuration_restore_rejects_traversal_and_active_name_collision(self):
+    archive_directory = self.directory / 'archive'
+    archive_directory.mkdir()
+    archived_path = archive_directory / 'retired.yaml'
+    archived_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+''', encoding='utf-8')
+    (archive_directory / 'config.yaml').write_text('''drugs:
+  hc: {name: Prednisolone, factor: 1}
+''', encoding='utf-8')
+
+    traversal = self.request('/configuration/restore', 'POST', {
+      'config': 'config.yaml',
+      'filename': '../outside.yaml',
+    })
+    self.assertEqual(traversal['status'], 400)
+    self.assertTrue(archived_path.is_file())
+    self.assertFalse((self.directory.parent / 'outside.yaml').exists())
+
+    active_collision = self.request('/configuration/restore', 'POST', {
+      'config': 'config.yaml',
+      'filename': 'config.yaml',
+    })
+    self.assertEqual(active_collision['status'], 400)
+    self.assertTrue(self.config_path.is_file())
+    self.assertIn('already exists', active_collision['body'])
+
   def test_configuration_sections_can_be_edited_and_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')
     page = self.request('/configuration')
@@ -1355,7 +1422,7 @@ model:
     self.assertIn('class="remove-drug"', page['body'])
     self.assertIn("event.target.closest('.drug-entry').remove()", page['body'])
     self.assertIn('Configuration sections', page['body'])
-    self.assertIn('<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">', page['body'])
+    self.assertIn('<div class="configuration-tabs" role="tablist" aria-label="Configuration sections" id="configuration-section-tabs">', page['body'])
     self.assertIn('id="configuration-tab-0" role="tab" aria-selected="true" aria-controls="configuration-panel-0" tabindex="0">Drugs</button>', page['body'])
     self.assertIn('id="configuration-panel-1" role="tabpanel" aria-labelledby="configuration-tab-1" hidden>', page['body'])
     for label in ('Drugs', 'Model', 'Graph', 'Labs', 'Doses', 'Print estimates'):

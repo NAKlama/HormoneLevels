@@ -1850,6 +1850,8 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     message = '<p class="success" role="status">Configuration file created.</p>'
   elif request.query.get('archived') == '1':
     message = '<p class="success" role="status">Configuration archived.</p>'
+  elif request.query.get('restored') == '1':
+    message = '<p class="success" role="status">Configuration restored.</p>'
 
   config_options = ''.join(
     f'<option value="{escape(name, quote=True)}"{" selected" if name == selected_config else ""}>'
@@ -1860,8 +1862,52 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
   chart_input = (f'<input type="hidden" name="chart" value="{escape(selected_chart, quote=True)}">'
                  if selected_chart is not None else '')
   archive_disabled = ' disabled' if len(config_files) <= 1 else ''
+  selected_files_tab = request.query.get('files_tab') or request.forms.get('files_tab')
+  selected_files_tab = {
+    'configuration': 'Configuration',
+    'archive': 'Archive',
+  }.get(str(selected_files_tab).lower(), 'Configuration')
+  file_tabs = []
+  for index, name in enumerate(('Configuration', 'Archive')):
+    selected = name == selected_files_tab
+    file_tabs.append(
+      f'<button type="button" id="configuration-files-tab-{index}" role="tab" '
+      f'aria-selected="{str(selected).lower()}" '
+      f'aria-controls="configuration-files-panel-{index}" '
+      f'tabindex="{"0" if selected else "-1"}">{name}</button>'
+    )
+  archive_directory = config_files[selected_config].parent / 'archive'
+  archived_configurations = []
+  if not archive_directory.is_symlink() and archive_directory.is_dir():
+    for path in sorted(archive_directory.iterdir(), key=lambda item: item.name.lower()):
+      if (path.is_symlink() or not path.is_file()
+          or path.suffix.lower() not in ('.yaml', '.yml')):
+        continue
+      try:
+        archived_data = _read_yaml(path)
+      except (OSError, ValueError, yaml.YAMLError):
+        continue
+      if (isinstance(archived_data, dict) and isinstance(archived_data.get('drugs'), dict)
+          and archived_data['drugs']):
+        archived_configurations.append(path.name)
+  archive_rows = ''.join(
+    f'''<li><span>{escape(name)}</span>
+      <form class="section-editor" action="/configuration/restore" method="post"
+            onsubmit="return confirm('Restore this configuration?');">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="filename" value="{escape(name, quote=True)}">
+        <input type="hidden" name="files_tab" value="Archive">
+        <button type="submit">Restore</button>
+      </form>
+    </li>'''
+    for name in archived_configurations
+  )
+  archive_contents = (f'<ul class="backup-file-list">{archive_rows}</ul>'
+                      if archived_configurations else '<p>No archived configurations.</p>')
   file_controls = f'''<section class="configuration-section configuration-files">
     <h2>Configuration files</h2>
+    <div class="configuration-tabs" role="tablist" aria-label="Configuration files" id="configuration-files-tabs">{"".join(file_tabs)}</div>
+    <section id="configuration-files-panel-0" role="tabpanel" aria-labelledby="configuration-files-tab-0"{'' if selected_files_tab == 'Configuration' else ' hidden'}>
     <form class="config-selector" action="/configuration" method="get">
       {chart_input}
       <label>Configuration file<select name="config">{config_options}</select></label>
@@ -1880,6 +1926,11 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
       <button type="submit"{archive_disabled}>Archive selected configuration</button>
       <p>Archived files are moved to the <code>archive</code> subdirectory. At least one active configuration must remain.</p>
     </form>
+    </section>
+    <section id="configuration-files-panel-1" role="tabpanel" aria-labelledby="configuration-files-tab-1"{'' if selected_files_tab == 'Archive' else ' hidden'}>
+      <h3>Archive</h3>
+      {archive_contents}
+    </section>
   </section>'''
 
   sections = _configuration_sections(config_data)
@@ -1929,33 +1980,37 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>. '
     'Edit and save each section independently; existing files are backed up before replacement.</p>'
     f'{message}{file_controls}<h2>Configuration sections</h2>'
-    f'<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">{"".join(tabs)}</div>'
+    f'<div class="configuration-tabs" role="tablist" aria-label="Configuration sections" id="configuration-section-tabs">{"".join(tabs)}</div>'
     f'{"".join(panels)}'
     '''<script>
-      const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
-      const panels = tabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls')));
-      function activateTab(index, moveFocus = false) {
-        tabs.forEach((tab, tabIndex) => {
-          const selected = tabIndex === index;
-          tab.setAttribute('aria-selected', String(selected));
-          tab.tabIndex = selected ? 0 : -1;
-          panels[tabIndex].hidden = !selected;
+      function connectTabs(tabListId) {
+        const tabs = Array.from(document.querySelectorAll(`#${tabListId} [role="tab"]`));
+        const panels = tabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls')));
+        function activateTab(index, moveFocus = false) {
+          tabs.forEach((tab, tabIndex) => {
+            const selected = tabIndex === index;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            panels[tabIndex].hidden = !selected;
+          });
+          if (moveFocus) tabs[index].focus();
+        }
+        tabs.forEach((tab, index) => {
+          tab.addEventListener('click', () => activateTab(index));
+          tab.addEventListener('keydown', (event) => {
+            let nextIndex;
+            if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
+            else if (event.key === 'ArrowLeft') nextIndex = (index + tabs.length - 1) % tabs.length;
+            else if (event.key === 'Home') nextIndex = 0;
+            else if (event.key === 'End') nextIndex = tabs.length - 1;
+            else return;
+            event.preventDefault();
+            activateTab(nextIndex, true);
+          });
         });
-        if (moveFocus) tabs[index].focus();
       }
-      tabs.forEach((tab, index) => {
-        tab.addEventListener('click', () => activateTab(index));
-        tab.addEventListener('keydown', (event) => {
-          let nextIndex;
-          if (event.key === 'ArrowRight') nextIndex = (index + 1) % tabs.length;
-          else if (event.key === 'ArrowLeft') nextIndex = (index + tabs.length - 1) % tabs.length;
-          else if (event.key === 'Home') nextIndex = 0;
-          else if (event.key === 'End') nextIndex = tabs.length - 1;
-          else return;
-          event.preventDefault();
-          activateTab(nextIndex, true);
-        });
-      });
+      connectTabs('configuration-files-tabs');
+      connectTabs('configuration-section-tabs');
     </script>'''
   )
   return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
@@ -3037,7 +3092,46 @@ def create_app(config_path: Path, output_path: Optional[Path] = None,
     if selected_config == default_config:
       default_config = sorted(config_files, key=str.lower)[0]
       default_store = DoseStore(config_files[default_config], output_path, get_plot_settings())
-    return redirect(f'/configuration?{urlencode({"config": default_config, "archived": "1"})}',
+    return redirect(f'/configuration?{urlencode({"config": default_config, "archived": "1", "files_tab": "archive"})}',
+                    code=303)
+
+  @app.post('/configuration/restore')
+  def restore_configuration():
+    filename = request.forms.get('filename', '').strip()
+    selected_config = request.forms.get('config') or default_config
+    try:
+      if (not filename or filename in ('.', '..') or Path(filename).name != filename
+          or '/' in filename or '\\' in filename or filename.startswith('.')
+          or Path(filename).suffix.lower() not in ('.yaml', '.yml')):
+        raise ValueError('Choose an archived YAML configuration')
+      archive_directory = config_directory / 'archive'
+      if archive_directory.is_symlink() or not archive_directory.is_dir():
+        raise ValueError('The archive directory is not available')
+      archived_path = archive_directory / filename
+      target_path = config_directory / filename
+      if archived_path.is_symlink() or not archived_path.is_file():
+        raise ValueError('Choose a configuration file from the archive')
+      if target_path.exists() or target_path.is_symlink():
+        raise ValueError(f'An active configuration named {filename} already exists')
+      archived_data = _read_yaml(archived_path)
+      if (not isinstance(archived_data, dict) or not isinstance(archived_data.get('drugs'), dict)
+          or not archived_data['drugs']):
+        raise ValueError('The archived file is not a valid configuration')
+      archived_path.replace(target_path)
+    except OSError as error:
+      response.status = 500
+      return render_configuration_file_error(selected_config, error)
+    except ValueError as error:
+      response.status = 400
+      return render_configuration_file_error(selected_config, error)
+
+    config_files[filename] = target_path.resolve()
+    config_ids[filename] = hashlib.sha256(filename.encode('utf-8')).hexdigest()[:16]
+    plot_directories[filename] = plot_root / config_ids[filename]
+    plot_generation_locks[filename] = Lock()
+    with plot_cache_lock:
+      plot_cache.pop(filename, None)
+    return redirect(f'/configuration?{urlencode({"config": filename, "restored": "1", "files_tab": "archive"})}',
                     code=303)
 
   def render_dose_storage_error(config_path: Path, selected_config: str,

@@ -14,10 +14,11 @@ chart caching; Backups lets you browse saved file versions, view their contents,
 compare any two versions with a colored diff, and restore a backup. Restoring
 first creates a fresh backup of the current file. Use the selector on the
 Configuration page to switch between YAML configurations in the same directory
-as the startup configuration. The Configuration page can also create a starter
-YAML configuration and move selected configurations into an `archive`
-subdirectory. At least one active configuration must remain. A starter file
-includes a zero-dose placeholder that
+as the startup configuration. The Configuration files area has `Configuration`
+and `Archive` tabs; the first selects active files and creates or archives a
+configuration, while the second lists archived files and can restore them to the
+configuration directory. At least one active configuration must remain. A
+starter file includes a zero-dose placeholder that
 should be replaced before relying on its charts. Charts are generated as SVG
 files. Graph thumbnails identify each configured graph by its title, and the
 full-size graph is titled `Full View`; the selected graph is generated on demand
