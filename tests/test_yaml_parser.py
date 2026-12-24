@@ -57,6 +57,91 @@ class YAMLParserHelperTest(unittest.TestCase):
     self.assertEqual(YAMLparser._parse_tuple({'range': [1]}, 'range', default=(3, 4)), (3, 4))
 
 
+class YAMLDrugDefinitionsTest(unittest.TestCase):
+  def setUp(self):
+    self.parser = YAMLparser.__new__(YAMLparser)
+    self.parser._drug_definitions = []
+
+  def parse(self, raw_data):
+    self.parser.parse_drug_definitions(raw_data)
+    return self.parser._drug_definitions
+
+  def test_returns_without_definitions(self):
+    self.assertEqual(self.parse({}), [])
+
+  def test_accepts_all_drug_definition_key_aliases(self):
+    definition = {'name': 'Example', 'half_life': {'unit': 'days', 'value': 1}}
+
+    for key in ('drug_definition', 'drug_definitions', 'drug-definition', 'drug-definitions'):
+      with self.subTest(key=key):
+        self.parser._drug_definitions = []
+        definitions = self.parse({key: definition})
+        self.assertEqual(len(definitions), 1)
+        self.assertEqual(definitions[0]['name'], 'Example')
+
+  def test_parses_single_definition_and_normalizes_optional_fields(self):
+    definitions = self.parse({'drug_definitions': {
+      'name': 'Example',
+      'half_life': {'unit': 'hours', 'value': 12},
+      'flood_in': '1, 3.5',
+      'flood_in_timedelta': {'unit': 'minutes', 'value': 15},
+      'metabolites': {'drug': 'Metabolite', 'factor': 0.25},
+      'factor': 2.5,
+      'add_drugs': [{'name': 'Companion', 'factor': 2}],
+    }})
+
+    self.assertEqual(definitions, [{
+      'name': 'Example',
+      'half_life': timedelta(hours=12),
+      'flood_in': [1.0, 3.5],
+      'flood_in_timedelta': timedelta(minutes=15),
+      'metabolites': [{'name': 'Metabolite', 'factor': 0.25}],
+      'factor': 2.5,
+      'add_drugs': [{'name': 'Companion', 'factor': 2.0}],
+    }])
+
+  def test_parses_definition_lists_and_defaults(self):
+    definitions = self.parse({'drug-definition': [
+      {'name': 'Primary', 'half_life': {'unit': 'days', 'value': 1}, 'flood_in': [1, 2]},
+      {'name': 'Added', 'add_drugs': {'drug': 'Primary', 'factor': 0.5}},
+    ]})
+
+    self.assertEqual(definitions[0]['flood_in'], [1, 2])
+    self.assertEqual(definitions[0]['factor'], 1.0)
+    self.assertEqual(definitions[0]['metabolites'], [])
+    self.assertIsNone(definitions[0]['add_drugs'])
+    self.assertEqual(definitions[1]['half_life'], timedelta())
+    self.assertIsNone(definitions[1]['flood_in'])
+    self.assertIsNone(definitions[1]['flood_in_timedelta'])
+    self.assertEqual(definitions[1]['add_drugs'], [{'name': 'Primary', 'factor': 0.5}])
+
+  def test_rejects_missing_name_or_half_life(self):
+    with self.assertRaisesRegex(Exception, 'drug definition needs a name'):
+      self.parse({'drug_definition': {'half_life': {'unit': 'days', 'value': 1}}})
+
+    with self.assertRaisesRegex(Exception, 'drug definition needs a half life'):
+      self.parse({'drug_definition': {'name': 'Example'}})
+
+  def test_rejects_metabolites_without_name_or_factor(self):
+    base = {'name': 'Example', 'half_life': {'unit': 'days', 'value': 1}}
+
+    for metabolite, message in (
+        ({'factor': 0.5}, "Metabolite drug needs a name defined in a field 'name' or 'drug'."),
+        ({'name': 'Metabolite'}, "Metabolite drug needs a factor defined in a field 'factor'."),
+    ):
+      with self.subTest(metabolite=metabolite):
+        with self.assertRaisesRegex(Exception, message):
+          self.parse({'drug_definition': {**base, 'metabolites': metabolite}})
+
+  def test_rejects_invalid_flood_in_values(self):
+    base = {'name': 'Example', 'half_life': {'unit': 'days', 'value': 1}}
+
+    for flood_in in (4, [1.5], '1, invalid'):
+      with self.subTest(flood_in=flood_in):
+        with self.assertRaisesRegex(Exception, 'flood_in must be either a string or a list of integers'):
+          self.parse({'drug_definition': {**base, 'flood_in': flood_in}})
+
+
 class YAMLParserFileTest(unittest.TestCase):
   def setUp(self):
     self.temp_dir = tempfile.TemporaryDirectory()
