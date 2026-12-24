@@ -48,6 +48,7 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                plot_dates:        bool = False,
                avg_length:        Optional[Tuple[int, int, int]] = None,
                bands:             Optional[List[YAMLplotBand]] = None,
+               drug_styles:       Optional[Dict[str, Dict[str, str]]] = None,
                output_path:       Optional[Union[str, Path]] = None,
                ):
   avg_colors = ["#A00000", "#006000", "#000000"]
@@ -91,6 +92,9 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
       value, minimum, maximum, color = drug_plot
     else:
       value, minimum, maximum = drug_plot
+    style = drug_styles.get(name, {}) if drug_styles is not None else {}
+    if style.get('color') is not None:
+      color = style['color']
     # print(type(value))
     # print(type(minimum))
     # print(type(maximum))
@@ -148,6 +152,8 @@ def plot_drugs(data:              Tuple[np.ndarray, Dict[str, plot_data]],
                            # 'label': f'{name} {avg_length[i]}d average',
                            'linestyle': avg_style[i],
                            'zorder': 5})
+    if style.get('linestyle') is not None:
+      keys_main_plot['linestyle'] = style['linestyle']
 
     # if plot_dates:
     #   if moving_average is not None and name in moving_average:

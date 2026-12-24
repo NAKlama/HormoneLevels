@@ -25,6 +25,16 @@ TIME_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
 PLOT_CACHE_SECONDS = 120
 PLOT_CACHE_MINUTES_MAX = 1440
 CHART_SIZE_OPTIONS = (50, 75, 100, 125, 150, 200)
+DRUG_LINE_STYLE_OPTIONS = (
+  ('solid', 'Solid'),
+  ('dashed', 'Dashed'),
+  ('dashdot', 'Dash-dot'),
+  ('dotted', 'Dotted'),
+)
+DRUG_LINE_STYLE_ALIASES = {
+  '-': 'solid', '--': 'dashed', '-.': 'dashdot', ':': 'dotted',
+  'solid': 'solid', 'dashed': 'dashed', 'dashdot': 'dashdot', 'dotted': 'dotted',
+}
 MODEL_TIME_UNITS = (
   ('weeks', 'Weeks'),
   ('days', 'Days'),
@@ -1406,6 +1416,13 @@ def _available_drug_names() -> list:
     return [drug_class().name for drug_class in drug_classes]
 
 
+def _is_matplotlib_color(value: Any) -> bool:
+  if not isinstance(value, str):
+    return False
+  from matplotlib.colors import is_color_like
+  return is_color_like(value)
+
+
 def _drug_rows(drug_data: Any) -> list:
   if not isinstance(drug_data, dict):
     return []
@@ -1414,10 +1431,16 @@ def _drug_rows(drug_data: Any) -> list:
     if isinstance(definition, dict):
       name = definition.get('name', key)
       factor = definition.get('factor', 1)
+      color = definition.get('color', '') or ''
+      line_style = definition.get('linestyle', definition.get('line_style', definition.get('line-style', '')))
     else:
       name = definition
       factor = 1
-    rows.append({'key': str(key), 'name': str(name), 'factor': str(factor)})
+      color = ''
+      line_style = ''
+    line_style = DRUG_LINE_STYLE_ALIASES.get(str(line_style), str(line_style))
+    rows.append({'key': str(key), 'name': str(name), 'factor': str(factor),
+                 'color': str(color), 'linestyle': line_style})
   return rows
 
 
@@ -1425,12 +1448,16 @@ def _drug_form_rows(form: Any) -> list:
   keys = form.getall('drug_key')
   names = form.getall('drug_name')
   factors = form.getall('drug_factor')
-  row_count = max(len(keys), len(names), len(factors))
+  colors = form.getall('drug_color')
+  line_styles = form.getall('drug_linestyle')
+  row_count = max(len(keys), len(names), len(factors), len(colors), len(line_styles))
   return [
     {
       'key': keys[index] if index < len(keys) else '',
       'name': names[index] if index < len(names) else '',
       'factor': factors[index] if index < len(factors) else '',
+      'color': colors[index] if index < len(colors) else '',
+      'linestyle': line_styles[index] if index < len(line_styles) else '',
     }
     for index in range(row_count)
   ]
@@ -1461,7 +1488,18 @@ def _parse_drug_form(form: Any) -> Dict[str, Dict[str, Any]]:
       raise ValueError(f'The factor for {key} must be a positive number')
     if factor.is_integer():
       factor = int(factor)
-    drugs[key] = {'name': name, 'factor': factor}
+    drug = {'name': name, 'factor': factor}
+    color = row['color'].strip()
+    if color:
+      if not _is_matplotlib_color(color):
+        raise ValueError(f'The color for {key} must be a valid Matplotlib color')
+      drug['color'] = color
+    line_style = row['linestyle'].strip()
+    if line_style:
+      if line_style not in {value for value, _ in DRUG_LINE_STYLE_OPTIONS}:
+        raise ValueError('Choose a supported line style')
+      drug['linestyle'] = line_style
+    drugs[key] = drug
   return drugs
 
 
@@ -1469,6 +1507,8 @@ def _render_drug_row(row: Dict[str, str], available_names: list) -> str:
   key = row.get('key', '')
   name = row.get('name', '')
   factor = row.get('factor', '1')
+  color = row.get('color', '')
+  line_style = DRUG_LINE_STYLE_ALIASES.get(row.get('linestyle', ''), row.get('linestyle', ''))
   options = ['<option value="" disabled>Select a drug</option>']
   for available_name in available_names:
     selected = ' selected' if name == available_name else ''
@@ -1483,10 +1523,16 @@ def _render_drug_row(row: Dict[str, str], available_names: list) -> str:
     )
   elif not name:
     options[0] = '<option value="" selected disabled>Select a drug</option>'
+  line_style_options = ['<option value="">Default</option>']
+  for style_value, style_label in DRUG_LINE_STYLE_OPTIONS:
+    selected = ' selected' if line_style == style_value else ''
+    line_style_options.append(f'<option value="{style_value}"{selected}>{style_label}</option>')
   return f'''<div class="drug-entry">
       <label>Key<input name="drug_key" value="{escape(key, quote=True)}" required></label>
       <label>Name<select name="drug_name" required>{''.join(options)}</select></label>
       <label>Factor<input type="number" name="drug_factor" min="0" step="any" value="{escape(factor, quote=True)}" required></label>
+      <label>Color<input name="drug_color" value="{escape(color, quote=True)}" placeholder="#1f77b4"></label>
+      <label>Line style<select name="drug_linestyle">{''.join(line_style_options)}</select></label>
       <button type="button" class="remove-drug">Delete</button>
     </div>'''
 
@@ -1496,7 +1542,7 @@ def _render_drug_editor(selected_config: str, section: str, value: Any,
   available_names = _available_drug_names()
   rows = _drug_rows(value) if rows_override is None else rows_override
   rendered_rows = ''.join(_render_drug_row(row, available_names) for row in rows)
-  template_row = _render_drug_row({'key': '', 'name': '', 'factor': '1'}, available_names)
+  template_row = _render_drug_row({'key': '', 'name': '', 'factor': '1', 'color': '', 'linestyle': ''}, available_names)
   return f'''<form class="section-editor drug-editor" action="/configuration/save" method="post">
         <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
         <input type="hidden" name="section" value="{escape(section, quote=True)}">
@@ -1559,6 +1605,13 @@ def _parse_configuration_section(section: str, section_yaml: str) -> Any:
       if (isinstance(factor, bool) or not isinstance(factor, (int, float))
           or not math.isfinite(factor) or factor <= 0):
         raise ValueError(f'The factor for {key} must be a positive number')
+      color = definition.get('color')
+      if color not in (None, '') and not _is_matplotlib_color(color):
+        raise ValueError(f'The color for {key} must be a valid Matplotlib color')
+      line_style = definition.get('linestyle', definition.get('line_style', definition.get('line-style')))
+      if (line_style not in (None, '')
+          and (not isinstance(line_style, str) or line_style not in DRUG_LINE_STYLE_ALIASES)):
+        raise ValueError(f'Choose a supported line style for {key}')
   elif canonical == 'model':
     start_date = value.get('start_date', value.get('start-date'))
     if start_date is None:

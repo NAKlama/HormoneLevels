@@ -64,6 +64,7 @@ class HormoneLevels:
   duration:           float
   y_window:           Tuple[float, float]
   data:               Tuple[np.ndarray, Dict[str, plot_data_type]]
+  drug_plot_styles:   Dict[str, Dict[str, str]]
   confidence:         Optional[float]
   avg_levels:         Dict[str, Tuple[float, float, str]]
   lab_levels:         Dict[str, Tuple[List[Union[int, dt.datetime]], List[float]]]
@@ -87,6 +88,7 @@ class HormoneLevels:
       raise ValueError(f'More than one graph is configured with the title {plot_title!r}')
     self.plot_title = plot_title
     self.initialize_drugs(self.config)
+    self.drug_plot_styles = self.get_drug_plot_styles()
     self.get_std_dev_vars(self.config)
     self.model = BodyModel(self.config.model['start_date'],
                            self.config.model['timedelta'])
@@ -144,6 +146,22 @@ class HormoneLevels:
         self.drugs[drug_key].factor = drug_factor
       else:
         print(f"WARNING: Cannot find drug {drug_name} in database")
+
+  def get_drug_plot_styles(self) -> Dict[str, Dict[str, str]]:
+    styles = {}
+    for drug_key, definition in self.config.drugs.items():
+      drug = self.drugs.get(drug_key)
+      if drug is None:
+        continue
+      label = drug.name_blood
+      if drug.factor != 1.0:
+        label += f" (x{drug.factor})"
+      style = {field: definition[field]
+               for field in ('color', 'linestyle')
+               if definition.get(field) is not None}
+      if style:
+        styles[label] = style
+    return styles
 
   def get_std_dev_vars(self, config: YAMLparser) -> None:
     self.std_dev_count = 1
@@ -283,6 +301,7 @@ class HormoneLevels:
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
+                 drug_styles=self.drug_plot_styles,
                  output_path=self._next_plot_path('Full View'),
                  )
 
@@ -326,6 +345,7 @@ class HormoneLevels:
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
+                 drug_styles=self.drug_plot_styles,
                  output_path=self._next_plot_path(title),
                  )
 
@@ -396,6 +416,7 @@ class HormoneLevels:
                  title="Prediction accuracy",
                  plot_markers=True,
                  plot_dates=self.config.graph['use_x_date'],
+                 drug_styles=self.drug_plot_styles,
                  output_path=self._next_plot_path('Prediction accuracy'),
                  )
 

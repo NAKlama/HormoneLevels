@@ -34,8 +34,11 @@ Configuration provides a separate editor for each recognized section
 additional top-level sections. The Drugs editor presents the entries as rows
 that can be added, edited, or deleted; each row uses a user-defined key, a drug
 name from the available-drugs list, and a positive numeric factor. Saved drug
-rows remain a YAML mapping keyed by those user-defined strings. Save a section
-to validate and update just that part of the selected configuration. The Model
+rows remain a YAML mapping keyed by those user-defined strings. Optional `color`
+and `linestyle` values customize that drug's plotted line; colors use Matplotlib
+color syntax and line styles may be `solid`, `dashed`, `dashdot`, or `dotted`.
+Save a section to validate and update just that part of the selected
+configuration. The Model
 editor provides fields for the start date, time step, forecast horizon, and
 corrected standard deviation, along with addable/removable dated events and
 their transition durations. It saves the model keys and duration mappings

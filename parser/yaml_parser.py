@@ -23,6 +23,8 @@ T = TypeVar('T', int, float, str, bool)
 class YAMLdrug(TypedDict):
   name:   str
   factor: float
+  color: Optional[str]
+  linestyle: Optional[str]
 
 
 class YAMLdose(TypedDict):
@@ -354,14 +356,35 @@ class YAMLparser(object):
     self.drugs = {}
     for k in drugs.keys():
       if isinstance(drugs[k], str):
-        self.drugs[k] = YAMLdrug(name=drugs[k], factor=1.0)
+        self.drugs[k] = YAMLdrug(name=drugs[k], factor=1.0, color=None, linestyle=None)
       if isinstance(drugs[k], dict):
         drug = drugs[k]
         name = self._parse_str(drug, 'name')
         if name is not None:
           factor = self._parse_float(drug, 'factor', 1.0)
           assert factor is not None
-          self.drugs[k] = YAMLdrug(name=name, factor=factor)
+          color = drug.get('color')
+          if color is not None:
+            if not isinstance(color, str):
+              raise ValueError(f"Color for drug {k} must be a Matplotlib color string")
+            color = color.strip()
+            if color:
+              from matplotlib.colors import is_color_like
+              if not is_color_like(color):
+                raise ValueError(f"Invalid color for drug {k}: {color}")
+            else:
+              color = None
+          line_style = next((drug[field] for field in ('linestyle', 'line_style', 'line-style')
+                             if field in drug), None)
+          if line_style is not None:
+            if not isinstance(line_style, str):
+              raise ValueError(f"Line style for drug {k} must be a string")
+            line_style = line_style.strip()
+            if line_style and line_style not in ('-', '--', '-.', ':', 'solid', 'dashed', 'dashdot', 'dotted'):
+              raise ValueError(f"Invalid line style for drug {k}: {line_style}")
+            if not line_style:
+              line_style = None
+          self.drugs[k] = YAMLdrug(name=name, factor=factor, color=color, linestyle=line_style)
         else:
           raise Exception(f"ERROR: drug without a name: {drug}")
 

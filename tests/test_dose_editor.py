@@ -706,6 +706,8 @@ model:
     self.assertIn('name="drug_key"', page['body'])
     self.assertIn('<select name="drug_name" required>', page['body'])
     self.assertIn('name="drug_factor"', page['body'])
+    self.assertIn('name="drug_color"', page['body'])
+    self.assertIn('name="drug_linestyle"', page['body'])
     self.assertIn('id="add-drug"', page['body'])
     self.assertIn('class="remove-drug"', page['body'])
     self.assertIn("event.target.closest('.drug-entry').remove()", page['body'])
@@ -727,6 +729,8 @@ model:
       'drug_key': ['hc', 'e2'],
       'drug_name': ['Prednisolone', 'Estradiol'],
       'drug_factor': ['2.4', '0.5'],
+      'drug_color': ['#1a2b3c', ''],
+      'drug_linestyle': ['dashed', ''],
     })
 
     self.assertEqual(saved['status'], 303)
@@ -737,9 +741,13 @@ model:
     with self.config_path.open(encoding='utf-8') as config_file:
       updated = yaml.safe_load(config_file)
     self.assertEqual(updated['drugs'], {
-      'hc': {'name': 'Prednisolone', 'factor': 2.4},
+      'hc': {'name': 'Prednisolone', 'factor': 2.4, 'color': '#1a2b3c', 'linestyle': 'dashed'},
       'e2': {'name': 'Estradiol', 'factor': 0.5},
     })
+    parser = YAMLparser.__new__(YAMLparser)
+    parser.parse_drugs({'drugs': updated['drugs']})
+    self.assertEqual(parser.drugs['hc']['color'], '#1a2b3c')
+    self.assertEqual(parser.drugs['hc']['linestyle'], 'dashed')
     self.assertEqual(len(updated['doses']['hc']), 1)
     backups = list(self.directory.glob('config.yaml.backup-*'))
     self.assertEqual(len(backups), 1)
@@ -801,6 +809,23 @@ model:
     self.assertEqual(len(selected_files), 1)
     self.assertEqual(selected_files[0].name, f'plot-{titles.index(selected_title) + 1}.svg')
     self.assertTrue(selected_files[0].is_file() and selected_files[0].stat().st_size > 0)
+
+  def test_configured_drug_style_is_used_in_generated_svg(self):
+    project_root = Path(__file__).resolve().parents[1]
+    config_path = project_root / 'configurations' / 'cortisol.yaml'
+    config = yaml.safe_load(config_path.read_text(encoding='utf-8'))
+    config['drugs']['hydrocortisone']['color'] = '#ff00ff'
+    config['drugs']['hydrocortisone']['linestyle'] = 'dashed'
+    styled_config = self.directory / 'styled-cortisol.yaml'
+    styled_config.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    output_directory = self.directory / 'styled-plots'
+
+    plot_files = _generate_plots(styled_config, output_directory, 'Full View')
+
+    self.assertEqual(len(plot_files), 1)
+    svg = plot_files[0].read_text(encoding='utf-8')
+    self.assertIn('stroke: #ff00ff', svg)
+    self.assertIn('stroke-dasharray', svg)
 
   def test_external_doses_can_be_reintegrated_into_configuration(self):
     external_path = self.directory / 'history.yaml'
@@ -1073,6 +1098,25 @@ model:
 
         self.assertEqual(response['status'], 400)
         self.assertIn('must be a positive number', response['body'])
+        self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
+
+  def test_invalid_drug_plot_styles_are_rejected(self):
+    for field, value, message in (
+      ('drug_color', 'not-a-color', 'valid Matplotlib color'),
+      ('drug_linestyle', 'wavy', 'supported line style'),
+    ):
+      with self.subTest(field=field):
+        response = self.request('/configuration/save', 'POST', {
+          'config': 'config.yaml',
+          'section': 'drugs',
+          'drug_key': ['hc'],
+          'drug_name': ['Hydrocortisone'],
+          'drug_factor': ['1'],
+          field: [value],
+        })
+
+        self.assertEqual(response['status'], 400)
+        self.assertIn(message, response['body'])
         self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 
   def test_duplicate_drug_keys_are_rejected(self):
