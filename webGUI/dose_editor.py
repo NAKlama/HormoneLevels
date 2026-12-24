@@ -1,6 +1,7 @@
 import argparse
 from copy import deepcopy
 from datetime import date, datetime, time, timedelta
+import difflib
 from html import escape
 import hashlib
 from importlib import import_module
@@ -280,6 +281,73 @@ def _backup_timestamp(path: Path, original_path: Path) -> Optional[datetime]:
     return None
 
 
+def _list_backups(path: Path) -> list:
+  backups = []
+  if not path.parent.is_dir():
+    return backups
+  for candidate in path.parent.iterdir():
+    if candidate.is_symlink() or not candidate.is_file():
+      continue
+    timestamp = _backup_timestamp(candidate, path)
+    if timestamp is not None:
+      backups.append((candidate, timestamp))
+  backups.sort(key=lambda item: (item[1], item[0].name), reverse=True)
+  return backups
+
+
+def _backup_file_label(path: Path) -> str:
+  try:
+    return path.relative_to(PROJECT_ROOT).as_posix()
+  except ValueError:
+    return str(path)
+
+
+def _replace_with_backup(path: Path, temporary_path: Path,
+                         backup_settings: Optional[Dict[str, int]] = None) -> Optional[Path]:
+  backup_path = None
+  if path.exists():
+    if not path.is_file():
+      raise OSError(f'Cannot replace non-file path {path}')
+    timestamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S.%f%z')
+    backup_path = path.with_name(f'.{path.name}.backup-{timestamp}')
+    suffix = 1
+    while backup_path.exists():
+      backup_path = path.with_name(f'.{path.name}.backup-{timestamp}-{suffix}')
+      suffix += 1
+    shutil.copy2(path, backup_path)
+    os.chmod(temporary_path, path.stat().st_mode)
+  os.replace(temporary_path, path)
+  if backup_path is not None:
+    _prune_backups(path, backup_settings)
+  return backup_path
+
+
+def _restore_backup(path: Path, backup_path: Path,
+                    backup_settings: Optional[Dict[str, int]] = None) -> Path:
+  path = Path(path).expanduser().resolve()
+  backup_path = Path(backup_path)
+  if (backup_path.is_symlink() or backup_path.parent.resolve() != path.parent
+      or _backup_timestamp(backup_path, path) is None or not backup_path.is_file()):
+    raise ValueError('Choose a file and backup from the list')
+  if not path.is_file():
+    raise ValueError('The current file is unavailable, so it cannot be backed up before restoring')
+
+  temporary_path = None
+  try:
+    with tempfile.NamedTemporaryFile('wb', dir=path.parent,
+                                     prefix=f'.{path.name}.', delete=False) as output:
+      temporary_path = Path(output.name)
+      with backup_path.open('rb') as backup_file:
+        shutil.copyfileobj(backup_file, output)
+    created_backup = _replace_with_backup(path, temporary_path, backup_settings)
+    if created_backup is None:
+      raise OSError(f'Could not back up the current file {path}')
+    return created_backup
+  finally:
+    if temporary_path is not None and temporary_path.exists():
+      temporary_path.unlink()
+
+
 def _prune_backups(path: Path, settings: Optional[Dict[str, int]] = None,
                    now: Optional[datetime] = None) -> None:
   retention = dict(BACKUP_RETENTION_DEFAULTS)
@@ -337,25 +405,12 @@ def _write_yaml_with_backup(path: Path, data: Any,
                             backup_settings: Optional[Dict[str, int]] = None) -> Optional[Path]:
   path.parent.mkdir(parents=True, exist_ok=True)
   temporary_path = None
-  backup_path = None
   try:
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent,
                                      prefix=f'.{path.name}.', delete=False) as output:
       temporary_path = Path(output.name)
       yaml.safe_dump(data, output, sort_keys=False, allow_unicode=True)
-    if path.exists():
-      timestamp = datetime.now().astimezone().strftime('%Y%m%dT%H%M%S.%f%z')
-      backup_path = path.with_name(f'.{path.name}.backup-{timestamp}')
-      suffix = 1
-      while backup_path.exists():
-        backup_path = path.with_name(f'.{path.name}.backup-{timestamp}-{suffix}')
-        suffix += 1
-      shutil.copy2(path, backup_path)
-      os.chmod(temporary_path, path.stat().st_mode)
-    os.replace(temporary_path, path)
-    if backup_path is not None:
-      _prune_backups(path, backup_settings)
-    return backup_path
+    return _replace_with_backup(path, temporary_path, backup_settings)
   finally:
     if temporary_path is not None and temporary_path.exists():
       temporary_path.unlink()
@@ -539,12 +594,14 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     'configuration': '/configuration',
     'doses': '/doses',
     'options': '/options',
+    'backups': '/backups',
   }
   if selected_chart is None:
     selected_chart = request.query.get('chart')
   nav_items = []
   for key, label in (('home', 'Overview'), ('doses', 'Dose editor'),
-                     ('configuration', 'Configuration'), ('options', 'Options')):
+                     ('configuration', 'Configuration'), ('options', 'Options'),
+                     ('backups', 'Backups')):
     query_values = {'config': selected_config}
     if selected_chart is not None:
       query_values['chart'] = selected_chart
@@ -620,6 +677,16 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .plot-controls p {{ font-size: .75rem; margin: 0; }}
     .refresh-button {{ align-items: center; display: inline-flex; justify-content: center; padding: .4rem; }}
     .refresh-button svg {{ display: block; fill: currentColor; height: 1.15rem; width: 1.15rem; }}
+    .backup-browser {{ display: grid; gap: 1rem; grid-template-columns: minmax(180px, 1fr) minmax(0, 3fr); }}
+    .backup-file-list {{ display: grid; gap: .35rem; list-style: none; margin: 0; padding: 0; }}
+    .backup-file-list a {{ border-radius: 4px; display: block; overflow-wrap: anywhere; padding: .5rem; }}
+    .backup-file-list a[aria-current="true"] {{ background: #dce8f1; font-weight: 700; }}
+    .backup-versions {{ display: grid; gap: .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .backup-content, .backup-diff {{ background: #f7f8fa; border: 1px solid #d5dbe1; border-radius: 4px; max-height: 32rem; overflow: auto; padding: .75rem; white-space: pre-wrap; overflow-wrap: anywhere; }}
+    .backup-diff {{ font: 13px ui-monospace, monospace; white-space: pre; }}
+    .diff-add {{ background: #e6ffec; color: #14532d; display: block; }}
+    .diff-remove {{ background: #ffebe9; color: #8a1c13; display: block; }}
+    .diff-header {{ color: #526170; display: block; font-weight: 700; }}
     @media (max-width: 700px) {{
       .app {{ grid-template-columns: 1fr; }}
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
@@ -629,6 +696,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
       .model-fields, .model-event, .graph-fields, .graph-entry, .graph-entry .graph-range-fields {{ grid-template-columns: 1fr; }}
       .chart-gallery {{ grid-template-columns: 1fr; }}
       .chart-thumbnails {{ grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }}
+      .backup-browser, .backup-versions {{ grid-template-columns: 1fr; }}
     }}
   </style>
 </head>
@@ -2089,6 +2157,158 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       raise ValueError("Choose a configuration file from the configured list")
     return DoseStore(path, output_path, get_plot_settings())
 
+  def get_backup_targets() -> Dict[str, Path]:
+    paths = {path.resolve() for path in config_files.values()}
+    for path in tuple(config_files.values()):
+      if output_path is not None:
+        paths.add(Path(output_path).expanduser().resolve())
+        continue
+      config_data = {}
+      try:
+        config_data = _read_yaml(path)
+        dose_file = _configured_dose_file(path, config_data)
+      except (OSError, ValueError):
+        dose_file = None
+      if dose_file is not None:
+        paths.add(dose_file)
+      elif not any(key in config_data for key in ('doses', 'dose')):
+        paths.add(path.with_name(f'{path.stem}.doses.yaml').resolve())
+    ordered_paths = sorted(paths, key=lambda path: _backup_file_label(path).lower())
+    return {
+      hashlib.sha256(str(path).encode('utf-8')).hexdigest(): path
+      for path in ordered_paths
+    }
+
+  def render_backups_page(selected_config: str, selected_file: Optional[str] = None,
+                          version: Optional[str] = None, compare: Optional[str] = None,
+                          error: Optional[str] = None, restored: bool = False) -> str:
+    targets = get_backup_targets()
+    if not targets:
+      content = '<h1>Backups</h1><p>No configuration or dose files are available.</p>'
+      return _render_layout('backups', 'Backups', content, config_files, selected_config)
+    if selected_file not in targets:
+      if selected_file is not None and error is None:
+        error = 'Choose a file from the displayed list'
+      selected_file = next(iter(targets))
+    path = targets[selected_file]
+    backups = _list_backups(path)
+    backup_by_name = {backup.name: (backup, timestamp) for backup, timestamp in backups}
+
+    version_options = [('current', 'Current file')]
+    version_options.extend(
+      (backup.name, f'Backup from {timestamp.strftime("%Y-%m-%d %H:%M:%S %Z")}')
+      for backup, timestamp in backups
+    )
+    if version not in {value for value, _ in version_options}:
+      version = backups[0][0].name if backups else 'current'
+    default_compare = ('current' if version != 'current' else
+                       (backups[0][0].name if backups else 'current'))
+    if compare not in {value for value, _ in version_options}:
+      compare = default_compare
+
+    def read_version(version_name: str) -> Optional[str]:
+      selected_path = path if version_name == 'current' else backup_by_name[version_name][0]
+      if not selected_path.is_file():
+        return None
+      return selected_path.read_text(encoding='utf-8')
+
+    try:
+      version_text = read_version(version)
+      compare_text = read_version(compare)
+    except (OSError, UnicodeError) as read_error:
+      version_text = None
+      compare_text = None
+      error = f'Could not read the selected file version: {read_error}'
+
+    if error:
+      message = f'<p class="error" role="alert">{escape(error)}</p>'
+    elif restored:
+      message = '<p class="success" role="status">Backup restored. The previous current version was backed up.</p>'
+    else:
+      message = ''
+
+    file_links = []
+    for file_id, target in targets.items():
+      target_backups = _list_backups(target)
+      selected = ' aria-current="true"' if file_id == selected_file else ''
+      query = urlencode({'config': selected_config, 'file': file_id})
+      file_links.append(
+        f'<li><a href="/backups?{escape(query, quote=True)}"{selected}>'
+        f'{escape(_backup_file_label(target))} ({len(target_backups)} backups)</a></li>'
+      )
+
+    version_options_html = ''.join(
+      f'<option value="{escape(value, quote=True)}"{" selected" if value == version else ""}>'
+      f'{escape(label)}</option>'
+      for value, label in version_options
+    )
+    compare_options_html = ''.join(
+      f'<option value="{escape(value, quote=True)}"{" selected" if value == compare else ""}>'
+      f'{escape(label)}</option>'
+      for value, label in version_options
+    )
+    compare_label = dict(version_options)[compare]
+    version_label = dict(version_options)[version]
+    if version_text is None:
+      displayed_text = '<p class="empty">The selected version is not available.</p>'
+    else:
+      displayed_text = f'<pre class="backup-content">{escape(version_text)}</pre>'
+    if version_text is None or compare_text is None:
+      diff_html = '<p class="empty">A diff is unavailable because a selected version is missing.</p>'
+    else:
+      diff_lines = list(difflib.unified_diff(
+        compare_text.splitlines(), version_text.splitlines(),
+        fromfile=compare_label, tofile=version_label, lineterm=''))
+      if diff_lines:
+        colored_lines = []
+        for line in diff_lines:
+          if line.startswith('+++') or line.startswith('---') or line.startswith('@@'):
+            css_class = 'diff-header'
+          elif line.startswith('+'):
+            css_class = 'diff-add'
+          elif line.startswith('-'):
+            css_class = 'diff-remove'
+          else:
+            css_class = ''
+          class_attribute = f' class="{css_class}"' if css_class else ''
+          colored_lines.append(f'<span{class_attribute}>{escape(line)}</span>')
+        colored_diff = '\n'.join(colored_lines)
+        diff_html = f'<pre class="backup-diff">{colored_diff}</pre>'
+      else:
+        diff_html = '<p class="empty">The selected versions are identical.</p>'
+
+    restore_form = ''
+    if version != 'current' and path.is_file():
+      restore_form = f'''<form action="/backups/restore" method="post"
+          onsubmit="return confirm('Restore this backup and back up the current file first?');">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="file" value="{escape(selected_file, quote=True)}">
+        <input type="hidden" name="backup" value="{escape(version, quote=True)}">
+        <button type="submit">Restore selected backup</button>
+      </form>'''
+    content = f'''<h1>Backups</h1>
+  <p>Browse saved versions and compare any backup with the current file or another backup.</p>
+  {message}
+  <div class="backup-browser">
+    <section><h2>Files</h2><ul class="backup-file-list">{"".join(file_links)}</ul></section>
+    <section>
+      <h2>{escape(_backup_file_label(path))}</h2>
+      <form class="backup-versions" action="/backups" method="get">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="file" value="{escape(selected_file, quote=True)}">
+        <label>View version<select name="version">{version_options_html}</select></label>
+        <label>Compare with<select name="compare">{compare_options_html}</select></label>
+        <button type="submit">Show versions</button>
+      </form>
+      <h3>Selected version: {escape(version_label)}</h3>
+      {displayed_text}
+      <h3>Diff against: {escape(compare_label)}</h3>
+      {diff_html}
+      {restore_form}
+    </section>
+  </div>'''
+    return _render_layout('backups', 'Backups', content, config_files, selected_config)
+
   def choose_config(page: str):
     selected_config = request.query.get('config') or default_config
     try:
@@ -2219,6 +2439,75 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  chart_size=chart_size,
                                  backup_values=backup_values)
     return redirect(f'/options?{urlencode({"config": selected_config, "saved": "1"})}', code=303)
+
+  @app.get('/backups')
+  def backups():
+    selected_config = request.query.get('config') or default_config
+    if selected_config not in config_files:
+      response.status = 400
+      return render_backups_page(default_config,
+                                 error='Choose a configuration file from the configured list')
+    try:
+      return render_backups_page(
+        selected_config,
+        request.query.get('file'),
+        request.query.get('version'),
+        request.query.get('compare'),
+        restored=request.query.get('restored') == '1',
+      )
+    except OSError as error:
+      response.status = 500
+      return render_backups_page(selected_config, error=f'Could not read backups: {error}')
+
+  @app.post('/backups/restore')
+  def restore_backup():
+    selected_config = request.forms.get('config') or default_config
+    if selected_config not in config_files:
+      selected_config = default_config
+      response.status = 400
+      return render_backups_page(selected_config,
+                                 error='Choose a configuration file from the configured list')
+    file_id = request.forms.get('file', '')
+    backup_name = request.forms.get('backup', '')
+    targets = get_backup_targets()
+    path = targets.get(file_id)
+    if path is None:
+      response.status = 400
+      return render_backups_page(selected_config, file_id,
+                                 error='Choose a file and backup from the list')
+    backup_path = next((candidate for candidate, _ in _list_backups(path)
+                        if candidate.name == backup_name), None)
+    if backup_path is None:
+      response.status = 400
+      return render_backups_page(selected_config, file_id,
+                                 error='Choose a file and backup from the list')
+    try:
+      created_backup = _restore_backup(path, backup_path, get_plot_settings())
+    except ValueError as error:
+      response.status = 400
+      return render_backups_page(selected_config, file_id, backup_name, error=str(error))
+    except OSError as error:
+      response.status = 500
+      return render_backups_page(selected_config, file_id, backup_name,
+                                 error=f'Could not restore backup: {error}')
+
+    for config_name in config_files:
+      try:
+        store = get_store(config_name)
+      except (OSError, ValueError):
+        if config_files[config_name].resolve() == path:
+          invalidate_cached_plots(config_name)
+        continue
+      if store.config_path == path or store.output_path == path:
+        invalidate_cached_plots(config_name)
+    redirect_query = urlencode({
+      'config': selected_config,
+      'file': file_id,
+      'version': 'current',
+      'compare': created_backup.name,
+      'restored': '1',
+    })
+    return redirect(f'/backups?{redirect_query}', code=303)
 
   @app.get('/')
   def index():

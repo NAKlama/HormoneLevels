@@ -694,6 +694,101 @@ doses:
     self.assertEqual({path for path in backups if path.exists()},
                      {backups[0], backups[2], backups[3], backups[5]})
 
+  def test_backups_page_shows_file_versions_and_colored_diff(self):
+    current_text = self.config_path.read_text(encoding='utf-8')
+    old_text = current_text.replace('factor: 1', 'factor: 1.5', 1)
+    older_text = current_text.replace('factor: 1', 'factor: 2', 1)
+    first_backup = self.config_path.with_name(
+      f'.{self.config_path.name}.backup-20261223T080000.000000+0000')
+    second_backup = self.config_path.with_name(
+      f'.{self.config_path.name}.backup-20261224T080000.000000+0000')
+    first_backup.write_text(older_text, encoding='utf-8')
+    second_backup.write_text(old_text, encoding='utf-8')
+    file_id = hashlib.sha256(str(self.config_path.resolve()).encode('utf-8')).hexdigest()
+
+    page = self.request(
+      f'/backups?{urlencode({"file": file_id, "version": second_backup.name, "compare": first_backup.name})}')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('Backups', page['body'])
+    self.assertIn('name="version"', page['body'])
+    self.assertIn('name="compare"', page['body'])
+    self.assertIn('name="file" value="' + file_id + '"', page['body'])
+    self.assertIn(old_text, page['body'])
+    self.assertIn('class="diff-add"', page['body'])
+    self.assertIn('class="diff-remove"', page['body'])
+    self.assertIn('config.yaml', page['body'])
+    self.assertIn('doses.yaml', page['body'])
+
+  def test_backup_restore_saves_current_version_before_replacing(self):
+    current_text = self.config_path.read_text(encoding='utf-8')
+    backup_text = current_text.replace('factor: 1', 'factor: 1.5', 1)
+    backup_path = self.config_path.with_name(
+      f'.{self.config_path.name}.backup-20261223T080000.000000+0000')
+    backup_path.write_text(backup_text, encoding='utf-8')
+    file_id = hashlib.sha256(str(self.config_path.resolve()).encode('utf-8')).hexdigest()
+
+    restored = self.request('/backups/restore', 'POST', {
+      'config': 'config.yaml',
+      'file': file_id,
+      'backup': backup_path.name,
+    })
+
+    self.assertEqual(restored['status'], 303)
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), backup_text)
+    fresh_backups = list(self.directory.glob('.config.yaml.backup-*'))
+    self.assertEqual(len(fresh_backups), 2)
+    fresh_backup = next(path for path in fresh_backups if path != backup_path)
+    self.assertEqual(fresh_backup.read_text(encoding='utf-8'), current_text)
+    location = urlsplit(dict(restored['headers'])['Location'])
+    self.assertEqual(location.path, '/backups')
+    self.assertIn('restored=1', location.query)
+    restored_page = self.request(f'{location.path}?{location.query}')
+    self.assertIn('Backup restored. The previous current version was backed up.',
+                  restored_page['body'])
+
+  def test_backup_restore_rejects_unknown_file_or_backup(self):
+    original = self.config_path.read_text(encoding='utf-8')
+    file_id = hashlib.sha256(str(self.config_path.resolve()).encode('utf-8')).hexdigest()
+
+    unknown_file = self.request('/backups/restore', 'POST', {
+      'config': 'config.yaml',
+      'file': 'not-a-managed-file',
+      'backup': '../outside.yaml',
+    })
+    traversal_backup = self.request('/backups/restore', 'POST', {
+      'config': 'config.yaml',
+      'file': file_id,
+      'backup': '../outside.yaml',
+    })
+
+    self.assertEqual(unknown_file['status'], 400)
+    self.assertEqual(traversal_backup['status'], 400)
+    self.assertIn('Choose a file and backup from the list', traversal_backup['body'])
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), original)
+    self.assertFalse(list(self.directory.glob('.config.yaml.backup-*')))
+
+  def test_backup_restore_supports_separate_dose_storage(self):
+    current_doses = ('hc:\n  - {date: 2026-12-21, time: "08:00", dose: 5}\n')
+    old_doses = ('hc:\n  - {date: 2026-12-21, time: "08:00", dose: 4}\n')
+    self.output_path.write_text(current_doses, encoding='utf-8')
+    backup_path = self.output_path.with_name(
+      f'.{self.output_path.name}.backup-20261223T080000.000000+0000')
+    backup_path.write_text(old_doses, encoding='utf-8')
+    file_id = hashlib.sha256(str(self.output_path.resolve()).encode('utf-8')).hexdigest()
+
+    restored = self.request('/backups/restore', 'POST', {
+      'config': 'config.yaml',
+      'file': file_id,
+      'backup': backup_path.name,
+    })
+
+    self.assertEqual(restored['status'], 303)
+    self.assertEqual(self.output_path.read_text(encoding='utf-8'), old_doses)
+    fresh_backup = next(path for path in self.directory.glob('.doses.yaml.backup-*')
+                        if path != backup_path)
+    self.assertEqual(fresh_backup.read_text(encoding='utf-8'), current_doses)
+
   def test_dose_save_applies_configured_backup_count(self):
     self.output_path.write_text('hc:\n  - {date: 2026-12-20, time: "08:00", dose: 5}\n',
                                 encoding='utf-8')
