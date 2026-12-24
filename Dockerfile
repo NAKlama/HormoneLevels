@@ -3,7 +3,6 @@ FROM python:3.12-slim AS example-builder
 WORKDIR /source
 
 COPY tools/create_example_config.py tools/create_example_config.py
-COPY configurations/hormones_ev.yaml configurations/hormones_ev.yaml
 
 RUN python -m pip install --no-cache-dir --disable-pip-version-check PyYAML \
     && python tools/create_example_config.py --output /configuration-example/hormones_ev.yaml

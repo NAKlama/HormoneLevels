@@ -7,48 +7,100 @@ import yaml
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_TEMPLATE = PROJECT_ROOT / 'configurations' / 'hormones_ev.yaml'
 DEFAULT_OUTPUT = PROJECT_ROOT / 'configuration-example' / 'hormones_ev.yaml'
 EXAMPLE_SPAN_DAYS = 14
 DOSE_INTERVAL_DAYS = 2
 DOSE_AMOUNT = 2.5
 
 
-def create_example_config(template_path: Path = DEFAULT_TEMPLATE,
-                          output_path: Path = DEFAULT_OUTPUT,
+def create_example_config(output_path: Path = DEFAULT_OUTPUT,
                           today: Optional[date] = None) -> Path:
-  template_path = Path(template_path)
   output_path = Path(output_path)
   current_date = today or date.today()
   first_dose_date = current_date - timedelta(days=EXAMPLE_SPAN_DAYS)
 
-  with template_path.open(encoding='utf-8') as template_file:
-    config = yaml.safe_load(template_file)
-  if not isinstance(config, dict) or not isinstance(config.get('model'), dict):
-    raise ValueError('The template must contain a model mapping')
-  if not isinstance(config.get('drugs'), dict) or 'ev' not in config['drugs']:
-    raise ValueError('The template must define the Estradiol valerate drug as ev')
-
-  config['model']['start_date'] = first_dose_date
-  config['model']['events'] = []
-  config['labs'] = []
-  config['print-estimates'] = []
-  config['graph']['prediction_error'] = False
-  config['graph']['plots'] = [{
-    'past_days': EXAMPLE_SPAN_DAYS,
-    'future_days': 30,
-    'title': 'Example',
-    'x_ticks': 7,
-  }]
-  config['doses'] = {
-    'ev': [
+  config = {
+    'drugs': {
+      'ev': {
+        'name': 'EstradiolValerate',
+        'factor': 25.0,
+      },
+      'Estradiol': 'Estradiol',
+    },
+    'model': {
+      'start_date': first_dose_date,
+      'timedelta': {
+        'unit': 'hours',
+        'value': 1,
+      },
+      'days_into_future': 210,
+      'corrected_std_dev': True,
+      'events': [{
+        'date': first_dose_date + timedelta(days=7),
+        'duration': {
+          'unit': 'days',
+          'value': 49,
+        },
+      }],
+    },
+    'graph': {
+      'y_window': [0, 500],
+      'two_std_dev_in_band': True,
+      'prediction_error': True,
+      'units': {
+        'unit': 'days',
+        'value': 1,
+      },
+      'deactivate_full_plot': False,
+      'use_x_date': True,
+      'plots': [
+        {
+          'past_days': 183,
+          'future_days': 60,
+          'title': 'Half year',
+          'x_ticks': 28,
+        },
+        {
+          'start_day': 0,
+          'end_day': EXAMPLE_SPAN_DAYS,
+          'title': 'Last three lab values',
+        },
+      ],
+    },
+    'labs': [
       {
         'date': first_dose_date + timedelta(days=offset),
-        'hour': 9,
-        'dose': DOSE_AMOUNT,
+        'hour': hour,
+        'values': {'Estradiol': value},
+        **({'confidence': confidence} if confidence is not None else {}),
       }
-      for offset in range(0, EXAMPLE_SPAN_DAYS + 1, DOSE_INTERVAL_DAYS)
+      for offset, hour, value, confidence in [
+        (0, 12, 201.0, None),
+        (2, 12, 241.6, None),
+        (4, 12, 289.0, None),
+        (7, 10, 340.0, 0.25),
+        (9, 15, 272.0, 0.25),
+        (12, 12, 251.0, 0.25),
+        (14, 11, 469.0, 0.1),
+      ]
     ],
+    'print-estimates': [
+      {
+        'date': first_dose_date + timedelta(days=offset),
+        'hour': 12,
+      }
+      for offset in (0, 2, 4, 7, 9, 12)
+    ],
+    'doses': {
+      'ev': [
+        {
+          'date': first_dose_date + timedelta(days=offset),
+          'hour': 9,
+          'dose': DOSE_AMOUNT,
+        }
+        for offset in range(0, EXAMPLE_SPAN_DAYS + 1, DOSE_INTERVAL_DAYS)
+      ],
+    },
   }
 
   output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,12 +110,10 @@ def create_example_config(template_path: Path = DEFAULT_TEMPLATE,
 
 def main() -> None:
   parser = argparse.ArgumentParser(description='Create a date-relative Estradiol valerate example configuration')
-  parser.add_argument('--template', type=Path, default=DEFAULT_TEMPLATE,
-                      help='template configuration YAML file')
   parser.add_argument('--output', type=Path, default=DEFAULT_OUTPUT,
                       help='generated configuration YAML file')
   args = parser.parse_args()
-  print(create_example_config(args.template, args.output))
+  print(create_example_config(args.output))
 
 
 if __name__ == '__main__':
