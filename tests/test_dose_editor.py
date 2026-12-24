@@ -4,13 +4,14 @@ from pathlib import Path
 import tempfile
 import unittest
 from urllib.parse import urlencode, urlsplit
-from unittest.mock import patch
+from unittest.mock import call, patch
 from wsgiref.util import setup_testing_defaults
 
 import yaml
 
 from parser.yaml_parser import YAMLparser
-from webGUI.dose_editor import DoseStore, _available_drug_names, _generate_plots, create_app
+from webGUI.dose_editor import (DoseStore, _available_drug_names, _configured_plot_titles,
+                                _generate_plots, create_app)
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -44,6 +45,11 @@ doses:
   def set_app(self, app):
     self.app = app
     self.apps.append(app)
+
+  def wait_for_plot_generation(self):
+    for thread in self.app.config['plot_background_threads']:
+      thread.join(timeout=60)
+      self.assertFalse(thread.is_alive())
 
   def request(self, path='/', method='GET', form=None):
     parsed = urlsplit(path)
@@ -426,6 +432,16 @@ doses:
       self.assertEqual(len(yaml.safe_load(backup_file)['hc']), 1)
 
   def test_dashboard_has_page_menu_and_displays_generated_charts(self):
+    config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    config['graph'] = {
+      'deactivate_full_plot': True,
+      'plots': [
+        {'title': 'First graph', 'past_days': 1},
+        {'title': 'Second graph', 'past_days': 7},
+      ],
+    }
+    self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
     chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
     chart_directory.mkdir()
@@ -434,6 +450,7 @@ doses:
     charts[1].write_bytes(b'second fake image')
     with patch('webGUI.dose_editor._generate_plots', return_value=charts) as generate_plots:
       page = self.request('/')
+      self.wait_for_plot_generation()
       selected_page = self.request('/?config=config.yaml&chart=2')
       configuration_page = self.request('/configuration?config=config.yaml&chart=2')
       doses_page = self.request('/doses?config=config.yaml&chart=2')
@@ -445,22 +462,26 @@ doses:
     self.assertLess(page['body'].index('>Dose editor</a>'),
                     page['body'].index('>Configuration</a>'))
     self.assertIn('<div class="chart-thumbnails" aria-label="Chart thumbnails">', page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=1&amp;select=1" aria-current="true"', page['body'])
-    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=1&amp;select=1&amp;graph=First+graph" aria-current="true"', page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1&amp;graph=Second+graph"', page['body'])
     self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.svg?v=', page['body'])
-    self.assertIn('alt="Hormone level chart 1"', page['body'])
+    self.assertIn('alt="First graph"', page['body'])
     self.assertNotIn('<figcaption>', page['body'])
     self.assertNotIn('Chart 1</figcaption>', page['body'])
     self.assertEqual(page['body'].count('class="selected-chart"'), 1)
     self.assertEqual(selected_page['status'], 200)
-    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1" aria-current="true"', selected_page['body'])
+    self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1&amp;graph=Second+graph" aria-current="true"', selected_page['body'])
     self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.svg?v=', selected_page['body'])
     self.assertNotIn('class="selected-chart" src="/plots/' + config_id + '/plot-1.svg', selected_page['body'])
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', configuration_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', doses_page['body'])
-    generate_plots.assert_called_once_with(self.config_path.resolve(), chart_directory)
+    self.assertIn('name="chart" value="2"', doses_page['body'])
+    self.assertEqual(generate_plots.call_args_list, [
+      call(self.config_path.resolve(), chart_directory, 'First graph'),
+      call(self.config_path.resolve(), chart_directory, 'Second graph'),
+    ])
     image = self.request(f'/plots/{config_id}/plot-1.svg')
     self.assertEqual(image['status'], 200)
     self.assertTrue(dict(image['headers'])['Content-Type'].startswith('image/svg+xml'))
@@ -473,10 +494,13 @@ doses:
     chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
+    now = [0]
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
-        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0, 119, 119, 120, 120, 120)):
+        patch('webGUI.dose_editor.monotonic', side_effect=lambda: now[0]):
       self.request('/')
+      now[0] = 119
       self.request('/')
+      now[0] = 120
       self.request('/')
 
     self.assertEqual(generate_plots.call_count, 2)
@@ -528,12 +552,44 @@ doses:
     self.assertIn('.plot-controls p { font-size: .75rem;', page['body'])
     self.assertIn('class="selected-chart-container" style="width: 100%"><img class="selected-chart"',
                   page['body'])
-    self.assertIn('alt="Hormone level chart 1"><div class="plot-controls">', page['body'])
+    self.assertIn('alt="Full View"><div class="plot-controls">', page['body'])
     self.assertLess(page['body'].index('Cached pictures expire in'),
                     page['body'].index('class="refresh-button"'))
     self.assertNotIn('position: absolute;', page['body'][page['body'].index('.plot-controls {'):page['body'].index('.plot-controls p {')])
     self.assertEqual(regenerated['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
+
+  def test_regeneration_generates_selected_title_before_other_graphs(self):
+    config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    config['graph'] = {
+      'deactivate_full_plot': True,
+      'plots': [
+        {'title': 'Morning', 'past_days': 1},
+        {'title': 'Evening', 'past_days': 7},
+      ],
+    }
+    self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+    config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
+    chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
+    call_titles = []
+
+    def generate(config_path, output_directory, title):
+      call_titles.append(title)
+      chart_path = output_directory / f'plot-{("Morning", "Evening").index(title) + 1}.svg'
+      chart_path.parent.mkdir(parents=True, exist_ok=True)
+      chart_path.write_text(title, encoding='utf-8')
+      return (chart_path,)
+
+    with patch('webGUI.dose_editor._generate_plots', side_effect=generate):
+      page = self.request('/?config=config.yaml&chart=2&graph=Evening&regenerate=1')
+      self.assertIn('data-pending="true"', page['body'])
+      self.assertIn("image.addEventListener('error', retryImage)", page['body'])
+      self.wait_for_plot_generation()
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.svg?v=', page['body'])
+    self.assertEqual(call_titles, ['Evening', 'Morning'])
 
   def test_options_change_and_persist_cache_settings(self):
     page = self.request('/options')
@@ -576,7 +632,7 @@ doses:
     self.assertIn('data-seconds="300">05:00</span>', dashboard['body'])
     self.assertIn('class="selected-chart-container" style="width: 150%"><img class="selected-chart"',
                   dashboard['body'])
-    self.assertIn('alt="Hormone level chart 1"><div class="plot-controls">', dashboard['body'])
+    self.assertIn('alt="Full View"><div class="plot-controls">', dashboard['body'])
 
   def test_invalid_cache_lifetime_is_rejected(self):
     response = self.request('/options', 'POST', {
@@ -736,6 +792,15 @@ model:
     self.assertTrue(all(plot_file.suffix == '.svg' for plot_file in plot_files))
     self.assertTrue(all(plot_file.is_file() and plot_file.stat().st_size > 0
                         for plot_file in plot_files))
+
+    titles = _configured_plot_titles(config_path)
+    selected_title = 'Full View' if 'Full View' in titles else titles[0]
+    selected_directory = self.directory / 'selected-plots'
+    selected_files = _generate_plots(config_path, selected_directory, selected_title)
+
+    self.assertEqual(len(selected_files), 1)
+    self.assertEqual(selected_files[0].name, f'plot-{titles.index(selected_title) + 1}.svg')
+    self.assertTrue(selected_files[0].is_file() and selected_files[0].stat().st_size > 0)
 
   def test_external_doses_can_be_reintegrated_into_configuration(self):
     external_path = self.directory / 'history.yaml'

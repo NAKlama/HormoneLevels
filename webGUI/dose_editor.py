@@ -12,7 +12,7 @@ import re
 import shutil
 import sys
 import tempfile
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 from typing import Any, Dict, Optional, Tuple
 from urllib.parse import urlencode
@@ -53,6 +53,7 @@ MODEL_TIME_UNIT_MICROSECONDS = {
   'microseconds': 1,
 }
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PLOT_RENDER_LOCK = Lock()
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -559,7 +560,8 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
                  error: Optional[str] = None, form_values: Optional[Dict[str, str]] = None,
                  saved: bool = False, config_files: Optional[Dict[str, Path]] = None,
                  selected_config: Optional[str] = None,
-                 default_config: Optional[str] = None) -> str:
+                 default_config: Optional[str] = None,
+                 selected_chart: Optional[str] = None) -> str:
   form_values = form_values or {}
   config_files = config_files or {store.config_path.name: store.config_path}
   selected_config = selected_config or store.config_path.name
@@ -588,6 +590,8 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
       f'({escape(key)})</option>'
     )
 
+  form_chart = (f'<input type="hidden" name="chart" value="{escape(selected_chart, quote=True)}">'
+                if selected_chart is not None else '')
   rows = []
   dose_entries = [
     (drug, index, record)
@@ -601,6 +605,8 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
       query_values = {'edit_drug': drug, 'edit_index': index}
       if selected_config != default_config:
         query_values['config'] = selected_config
+      if selected_chart is not None:
+        query_values['chart'] = selected_chart
       query = urlencode(query_values)
       edit_link = f'<a class="button" href="/doses?{escape(query, quote=True)}">Edit</a>'
     repeat = record.get('repeat')
@@ -617,7 +623,7 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
     comment_label = 'Reactivate' if commented else 'Deactivate'
     comment_form = (
       f'<form class="dose-action" action="/doses/comment" method="post">'
-      f'{form_config}{form_drug}{form_index}'
+      f'{form_config}{form_chart}{form_drug}{form_index}'
       f'<input type="hidden" name="commented" value="{comment_value}">'
       f'<button type="submit">{comment_label}</button></form>'
     )
@@ -626,7 +632,7 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
       delete_form = (
         '<form class="dose-action" action="/doses/delete" method="post" '
         'onsubmit="return confirm(\'Delete this commented dose?\');">'
-        f'{form_config}{form_drug}{form_index}'
+        f'{form_config}{form_chart}{form_drug}{form_index}'
         '<button type="submit">Delete</button></form>'
       )
     row_class = ' class="commented-dose"' if commented else ''
@@ -659,7 +665,10 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
   elif saved:
     message = '<p class="success" role="status">Dose saved.</p>'
   button_label = 'Save changes' if editing else 'Add dose'
-  cancel_query = f'?{urlencode({"config": selected_config})}'
+  cancel_values = {'config': selected_config}
+  if selected_chart is not None:
+    cancel_values['chart'] = selected_chart
+  cancel_query = f'?{urlencode(cancel_values)}'
   cancel_link = f'<a class="button" href="/doses{cancel_query}">Cancel Edit</a>' if editing else ''
   output_path = escape(str(store.output_path))
   content = f'''<h1>Dose editor</h1>
@@ -667,6 +676,7 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
   <h2>{'Edit dose' if editing else 'Add dose'}</h2>
   <form class="editor" action="/save" method="post">
     <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+    {form_chart}
     {hidden_edit}
     <input type="hidden" name="repeat_present" value="1">
     <label class="drug-field">Drug<select name="drug" required>{''.join(option_html)}</select></label>
@@ -704,7 +714,8 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
     updateRepeatFields();
   </script>
 '''
-  return _render_layout('doses', 'Dose editor', content, config_files, selected_config)
+  return _render_layout('doses', 'Dose editor', content, config_files, selected_config,
+                        selected_chart)
 
 
 CONFIGURATION_SECTION_GROUPS = (
@@ -1679,15 +1690,24 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
   return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
 
 
-def _generate_plots(config_path: Path, output_directory: Path) -> Tuple[Path, ...]:
+def _configured_plot_titles(config_path: Path) -> Tuple[str, ...]:
+  config_data = _read_yaml(config_path)
+  graph = config_data.get('graph', config_data.get('graphs', {}))
+  from hormone_levels import configured_graph_titles
+  return tuple(configured_graph_titles(graph))
+
+
+def _generate_plots(config_path: Path, output_directory: Path,
+                    plot_title: Optional[str] = None) -> Tuple[Path, ...]:
   project_root = Path(__file__).resolve().parents[1]
   if str(project_root) not in sys.path:
     sys.path.insert(0, str(project_root))
   import matplotlib
-  matplotlib.use('Agg', force=True)
   from hormone_levels import HormoneLevels
 
-  levels = HormoneLevels(config_path, output_directory)
+  with PLOT_RENDER_LOCK:
+    matplotlib.use('Agg', force=True)
+    levels = HormoneLevels(config_path, output_directory, plot_title)
   return tuple(levels.plot_files)
 
 
@@ -1773,28 +1793,93 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
 
   plot_cache = {}
   plot_cache_lock = Lock()
+  plot_generation_active = set()
+  plot_generation_locks = {name: Lock() for name in config_files}
+  app.config['plot_background_threads'] = []
 
-  def get_cached_plots(config_name: str, force: bool = False,
+  def get_cached_plots(config_name: str, selected_title: Optional[str] = None,
+                       force: bool = False,
                        refresh_expired: bool = False) -> Tuple[Path, ...]:
     config_path = config_files[config_name]
     config_stat = config_path.stat()
     config_signature = (config_stat.st_mtime_ns, config_stat.st_size)
     settings = get_plot_settings()
     cache_seconds = settings['cache_minutes'] * 60
-    now = monotonic()
-    with plot_cache_lock:
-      cached = plot_cache.get(config_name)
-      if cached is not None and not force:
-        cached_at, cached_signature, plot_files = cached
-        if cached_signature == config_signature and all(plot_file.is_file() for plot_file in plot_files):
-          expired = now - cached_at >= cache_seconds
-          if not expired or not (settings['auto_regenerate'] or refresh_expired):
-            return plot_files
-
-      if force:
+    titles = _configured_plot_titles(config_path)
+    if not titles:
+      return ()
+    if selected_title not in titles:
+      selected_title = titles[0]
+    plot_files = tuple(plot_directories[config_name] / f'plot-{index}.svg'
+                       for index in range(1, len(titles) + 1))
+    selected_file = plot_files[titles.index(selected_title)]
+    generation_lock = plot_generation_locks[config_name]
+    if force:
+      with plot_cache_lock:
         plot_cache.pop(config_name, None)
-      plot_files = _generate_plots(config_path, plot_directories[config_name])
-      plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+
+    def cached_plots_if_current() -> Optional[Tuple[Path, ...]]:
+      with plot_cache_lock:
+        cached = plot_cache.get(config_name)
+        if cached is None:
+          return None
+        cached_at, cached_signature, _ = cached
+        if cached_signature != config_signature:
+          return None
+        expired = monotonic() - cached_at >= cache_seconds
+        if expired and (settings['auto_regenerate'] or refresh_expired):
+          return None
+        files_ready = all(path.is_file() for path in plot_files)
+        if selected_file.is_file() and (files_ready or config_name in plot_generation_active):
+          return plot_files
+        return None
+
+    if not force:
+      cached = cached_plots_if_current()
+      if cached is not None:
+        return cached
+
+    with generation_lock:
+      if not force:
+        cached = cached_plots_if_current()
+        if cached is not None:
+          return cached
+      _generate_plots(config_path, plot_directories[config_name], selected_title)
+      with plot_cache_lock:
+        plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+        remaining_titles = tuple(title for title in titles if title != selected_title)
+        if remaining_titles:
+          plot_generation_active.add(config_name)
+
+      if remaining_titles:
+        def generate_remaining() -> None:
+          try:
+            with generation_lock:
+              for title in remaining_titles:
+                try:
+                  current_stat = config_path.stat()
+                except OSError:
+                  return
+                if (current_stat.st_mtime_ns, current_stat.st_size) != config_signature:
+                  return
+                _generate_plots(config_path, plot_directories[config_name], title)
+          except Exception:
+            return
+          finally:
+            with plot_cache_lock:
+              plot_generation_active.discard(config_name)
+              try:
+                current_stat = config_path.stat()
+                current_signature = (current_stat.st_mtime_ns, current_stat.st_size)
+              except OSError:
+                current_signature = None
+              if (current_signature == config_signature
+                  and all(path.is_file() for path in plot_files)):
+                plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+
+        background = Thread(target=generate_remaining, daemon=True)
+        app.config['plot_background_threads'].append(background)
+        background.start()
       return plot_files
 
   def invalidate_cached_plots(config_name: str) -> bool:
@@ -1809,6 +1894,17 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         return 0
       cached_at, _, _ = cached
       return max(0, math.ceil(cache_seconds - (monotonic() - cached_at)))
+
+  def chart_title_for_selection(config_name: str, selected_chart: Optional[str]) -> Optional[str]:
+    titles = _configured_plot_titles(config_files[config_name])
+    if not titles:
+      return None
+    try:
+      selected_index = int(selected_chart or '1') - 1
+    except ValueError:
+      selected_index = 0
+    selected_index = max(0, min(selected_index, len(titles) - 1))
+    return titles[selected_index]
 
   def get_store(config_name: Optional[str]) -> DoseStore:
     if not config_name:
@@ -1929,20 +2025,28 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     selected_config, _ = chosen
     content = f'<h1>Hormone levels</h1><p>Charts generated from <strong>{escape(selected_config)}</strong>.</p>'
     selected_chart = None
+    selected_title = None
     try:
       settings = get_plot_settings()
+      titles = _configured_plot_titles(config_files[selected_config])
+      graph_query = request.query.get('graph')
+      if graph_query in titles:
+        selected_index = titles.index(graph_query)
+      else:
+        try:
+          selected_index = int(request.query.get('chart', '1')) - 1
+        except ValueError:
+          selected_index = 0
+      selected_index = max(0, min(selected_index, len(titles) - 1)) if titles else 0
+      selected_title = titles[selected_index] if titles else None
       plot_files = get_cached_plots(
         selected_config,
+        selected_title,
         force=request.query.get('regenerate') == '1',
         refresh_expired=request.query.get('select') == '1',
       )
       if plot_files:
         config_id = config_ids[selected_config]
-        try:
-          selected_index = int(request.query.get('chart', '1')) - 1
-        except ValueError:
-          selected_index = 0
-        selected_index = max(0, min(selected_index, len(plot_files) - 1))
         selected_chart = selected_index + 1
         remaining_total_seconds = cached_plots_seconds_remaining(selected_config)
         remaining_minutes, remaining_seconds = divmod(remaining_total_seconds, 60)
@@ -1950,14 +2054,18 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         thumbnail_tags = []
         image_urls = []
         for index, plot_file in enumerate(plot_files, start=1):
-          modified = plot_file.stat().st_mtime_ns
+          modified = plot_file.stat().st_mtime_ns if plot_file.is_file() else 0
           image_url = f'/plots/{config_id}/{plot_file.name}?v={modified}'
           image_urls.append(image_url)
-          chart_query = urlencode({'config': selected_config, 'chart': index, 'select': '1'})
+          title = titles[index - 1]
+          chart_query = urlencode({'config': selected_config, 'chart': index,
+                                   'select': '1', 'graph': title})
           current = ' aria-current="true"' if index - 1 == selected_index else ''
+          pending = '' if plot_file.is_file() else ' data-pending="true"'
           thumbnail_tags.append(
             f'<a class="chart-thumbnail" href="/?{escape(chart_query, quote=True)}"{current}>'
-            f'<img src="{escape(image_url, quote=True)}" alt="Select hormone level chart {index}"></a>'
+            f'<img src="{escape(image_url, quote=True)}" alt="Select graph: {escape(title, quote=True)}" '
+            f'title="{escape(title, quote=True)}"{pending}></a>'
           )
         content += (
           '<div class="chart-gallery">'
@@ -1965,13 +2073,14 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '<figure><div class="selected-chart-container" '
           f'style="width: {settings["chart_size"]}%">'
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
-          f'alt="Hormone level chart {selected_chart}">'
+          f'alt="{escape(selected_title or "Graph", quote=True)}">'
           '<div class="plot-controls">'
           f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
           f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
           '<form action="/" method="get">'
           f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
           f'<input type="hidden" name="chart" value="{selected_chart}">'
+          f'<input type="hidden" name="graph" value="{escape(selected_title or "", quote=True)}">'
           '<button class="refresh-button" type="submit" name="regenerate" value="1" '
           'aria-label="Regenerate pictures" title="Regenerate pictures">'
           '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">'
@@ -1981,6 +2090,22 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '<script>const reloadWhenExpired = '
           f'{str(settings["auto_regenerate"]).lower()};'
           '''
+            document.querySelectorAll('.chart-thumbnail img[data-pending="true"]').forEach((image) => {
+              let retries = 0;
+              const retryImage = () => {
+                if (!image.hasAttribute('data-pending') || retries >= 180) return;
+                retries += 1;
+                window.setTimeout(() => {
+                  if (!image.hasAttribute('data-pending')) return;
+                  const retryUrl = new URL(image.src);
+                  retryUrl.searchParams.set('v', Date.now());
+                  image.src = retryUrl.toString();
+                }, 1000);
+              };
+              image.addEventListener('error', retryImage);
+              image.addEventListener('load', () => image.removeAttribute('data-pending'));
+              if (image.complete && image.naturalWidth === 0) retryImage();
+            });
             const cacheCountdown = document.getElementById('plot-cache-countdown');
             if (cacheCountdown) {
               let seconds = Number(cacheCountdown.dataset.seconds);
@@ -2191,7 +2316,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                             selected_config=selected_config, default_config=default_config)
     return _render_page(store, edit=edit, saved=request.query.get('saved') == '1',
                         config_files=config_files, selected_config=selected_config,
-                        default_config=default_config)
+                        default_config=default_config,
+                        selected_chart=request.query.get('chart'))
 
   @app.post('/save')
   def save():
@@ -2201,7 +2327,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     except ValueError as error:
       response.status = 400
       return _render_page(default_store, error=str(error), config_files=config_files,
-                          selected_config=default_config, default_config=default_config)
+                          selected_config=default_config, default_config=default_config,
+                          selected_chart=request.forms.get('chart'))
     mode = request.forms.get('mode', 'add')
     original_drug = request.forms.get('original_drug')
     original_index_value = request.forms.get('original_index')
@@ -2247,15 +2374,19 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       }
       return _render_page(store, edit=edit, error=str(error), form_values=values,
                           config_files=config_files, selected_config=selected_config,
-                          default_config=default_config)
+                          default_config=default_config,
+                          selected_chart=request.forms.get('chart'))
     if invalidate_cached_plots(selected_config):
       try:
-        get_cached_plots(selected_config)
+        get_cached_plots(selected_config,
+                         chart_title_for_selection(selected_config, request.forms.get('chart')))
       except Exception:
         pass
     redirect_query = {'saved': '1'}
     if selected_config != default_config:
       redirect_query['config'] = selected_config
+    if request.forms.get('chart') is not None:
+      redirect_query['chart'] = request.forms.get('chart')
     return redirect(f'/doses?{urlencode(redirect_query)}', code=303)
 
   def update_dose_state(delete: bool = False):
@@ -2276,16 +2407,20 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       response.status = 400
       safe_config = selected_config if selected_config in config_files else default_config
       return _render_page(store, error=str(error), config_files=config_files,
-                          selected_config=safe_config, default_config=default_config)
+                          selected_config=safe_config, default_config=default_config,
+                          selected_chart=request.forms.get('chart'))
 
     if invalidate_cached_plots(selected_config):
       try:
-        get_cached_plots(selected_config)
+        get_cached_plots(selected_config,
+                         chart_title_for_selection(selected_config, request.forms.get('chart')))
       except Exception:
         pass
     redirect_query = {'saved': '1'}
     if selected_config != default_config:
       redirect_query['config'] = selected_config
+    if request.forms.get('chart') is not None:
+      redirect_query['chart'] = request.forms.get('chart')
     return redirect(f'/doses?{urlencode(redirect_query)}', code=303)
 
   @app.post('/doses/comment')

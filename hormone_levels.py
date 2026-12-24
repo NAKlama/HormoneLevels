@@ -18,6 +18,39 @@ from typing import List, Optional
 STEP_DAYS = (5, 30, 90)
 
 
+def _configured_graph_plot_entries(graph: Dict[str, Any]) -> List[Dict[str, Any]]:
+  plots = graph.get('plots', []) if isinstance(graph, dict) else []
+  if isinstance(plots, dict):
+    plots = [plots]
+  if not isinstance(plots, list):
+    return []
+  range_keys = ('past_days', 'past-days', 'past', 'begin_day',
+                'start_day', 'start-day', 'start')
+  return [plot for plot in plots
+          if isinstance(plot, dict) and any(key in plot for key in range_keys)]
+
+
+def _configured_graph_plot_title(plot: Dict[str, Any], index: int) -> str:
+  title = plot.get('title')
+  return title.strip() if isinstance(title, str) and title.strip() else f'Plot {index}'
+
+
+def configured_graph_titles(graph: Dict[str, Any]) -> List[str]:
+  if not isinstance(graph, dict):
+    graph = {}
+  titles = []
+  deactivate_full = graph.get('deactivate_full_plot', graph.get('deactivate-full-plot', False))
+  if str(deactivate_full).strip().lower() not in ('true', 'yes', '1', 'on'):
+    titles.append('Full View')
+  plots = _configured_graph_plot_entries(graph)
+  titles.extend(_configured_graph_plot_title(plot, index)
+                for index, plot in enumerate(plots, start=1))
+  prediction_error = graph.get('prediction_error', graph.get('prediction-error', False))
+  if str(prediction_error).strip().lower() in ('true', 'yes', '1', 'on'):
+    titles.append('Prediction accuracy')
+  return titles
+
+
 class HormoneLevels:
   config:             YAMLparser
   drugs:              Dict[str, Drug]
@@ -38,7 +71,8 @@ class HormoneLevels:
   start_model:        dt.datetime
 
   def __init__(self, config_path: Optional[Path] = None,
-               plot_directory: Optional[Path] = None):
+               plot_directory: Optional[Path] = None,
+               plot_title: Optional[str] = None):
     # starttime = datetime.now()
 
     if config_path is None:
@@ -46,6 +80,12 @@ class HormoneLevels:
     self.config = YAMLparser(Path(config_path))
     self.plot_directory = Path(plot_directory) if plot_directory is not None else None
     self.plot_files: List[Path] = []
+    self.graph_titles = configured_graph_titles(self.config.graph)
+    if plot_title is not None and plot_title not in self.graph_titles:
+      raise ValueError(f'No graph is configured with the title {plot_title!r}')
+    if plot_title is not None and self.graph_titles.count(plot_title) > 1:
+      raise ValueError(f'More than one graph is configured with the title {plot_title!r}')
+    self.plot_title = plot_title
     self.initialize_drugs(self.config)
     self.get_std_dev_vars(self.config)
     self.model = BodyModel(self.config.model['start_date'],
@@ -209,16 +249,19 @@ class HormoneLevels:
     while self.duration > self.xticks * 20:
       self.xticks *= 2
 
-  def _next_plot_path(self) -> Optional[Path]:
+  def _next_plot_path(self, title: str) -> Optional[Path]:
     if self.plot_directory is None:
       return None
     self.plot_directory.mkdir(parents=True, exist_ok=True)
-    path = self.plot_directory / f'plot-{len(self.plot_files) + 1}.svg'
+    plot_number = (self.graph_titles.index(title) + 1 if self.plot_title is not None
+                   else len(self.plot_files) + 1)
+    path = self.plot_directory / f'plot-{plot_number}.svg'
     self.plot_files.append(path)
     return path
 
   def full_plot(self) -> None:
-    if not self.config.graph['deactivate_full_plot']:
+    if (not self.config.graph['deactivate_full_plot']
+        and (self.plot_title is None or self.plot_title == 'Full View')):
       if self.config.graph['use_x_date']:
         x_win = (self.start_model, self.start_model + self.config.graph['units'] * self.duration)
         self.now = dt.datetime.now()
@@ -232,7 +275,7 @@ class HormoneLevels:
                  lab_data=self.lab_levels,
                  confidence_val=self.confidence,
                  now=self.now,
-                 title="Full view",
+                 title="Full View",
                  x_ticks=self.xticks,
                  avg_levels=self.avg_levels,
                  plot_dates=self.config.graph['use_x_date'],
@@ -240,11 +283,14 @@ class HormoneLevels:
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
-                 output_path=self._next_plot_path(),
+                 output_path=self._next_plot_path('Full View'),
                  )
 
   def plots(self) -> None:
-    for plot in self.config.graph['plots']:
+    for index, plot in enumerate(self.config.graph['plots'], start=1):
+      title = _configured_graph_plot_title(plot, index)
+      if self.plot_title is not None and title != self.plot_title:
+        continue
       if plot['time_absolute']:
         past_window = plot['begin_day']
         future_window = plot['end_day']
@@ -273,18 +319,19 @@ class HormoneLevels:
                  lab_data=self.lab_levels,
                  confidence_val=self.confidence,
                  now=self.now,
-                 title=plot['title'],
+                 title=title,
                  avg_levels=self.avg_levels,
                  plot_dates=self.config.graph['use_x_date'],
                  moving_average=self.model.running_average,
                  moving_deviation=self.model.running_stddev,
                  avg_length=STEP_DAYS,
                  bands=self.config.graph['bands'],
-                 output_path=self._next_plot_path(),
+                 output_path=self._next_plot_path(title),
                  )
 
   def plot_prediction_error(self) -> None:
-    if self.config.graph['prediction_error']:
+    if (self.config.graph['prediction_error']
+        and (self.plot_title is None or self.plot_title == 'Prediction accuracy')):
       times = []
       prediction_data = {}
       arrays = {}
@@ -349,7 +396,7 @@ class HormoneLevels:
                  title="Prediction accuracy",
                  plot_markers=True,
                  plot_dates=self.config.graph['use_x_date'],
-                 output_path=self._next_plot_path(),
+                 output_path=self._next_plot_path('Prediction accuracy'),
                  )
 
 
