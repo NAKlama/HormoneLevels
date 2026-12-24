@@ -7,67 +7,74 @@ from .metylphenidate import Methylphenidate
 from .lisdex import Lisdexamphetamine, Dexamphetamine
 from .cyproterone_acetate import CyproteroneAcetate
 from .glucocorticoids import *
-from typing import Optional, List
+from .drug import Drug
+from typing import Optional, List, Dict
 
+BASE_DRUG_DB = {
+  "estradiol": Estradiol,
+  "e2": Estradiol,
+  "estradiol gel": EstradiolGel,
+  "estrogel": EstradiolGel,
+  "gynokadin": EstradiolGel,
+  "estradiolvalerate": EstradiolValerate,
+  "estradiol valerate": EstradiolValerate,
+  "ev": EstradiolValerate,
+  "estradiolcypionate": EstradiolCypionate,
+  "estradiol cypionate": EstradiolCypionate,
+  "ecyp": EstradiolCypionate,
+  "ecy": EstradiolCypionate,
+  "ec": EstradiolCypionate,
+  "methylphenidate": Methylphenidate,
+  "ritalin": Methylphenidate,
+  "mph": Methylphenidate,
+  "lisdexamphetamine": Lisdexamphetamine,
+  "elvanse": Lisdexamphetamine,
+  "lisdex": Lisdexamphetamine,
+  "ldx": Lisdexamphetamine,
+  "amphetamine": Dexamphetamine,
+  "dexamphetamine": Dexamphetamine,
+  "cpa": CyproteroneAcetate,
+  "cypro": CyproteroneAcetate,
+  "cyproterone": CyproteroneAcetate,
+  "cyproterone acetate": CyproteroneAcetate,
+  "t": Testosterone,
+  "testo": Testosterone,
+  "testosterone": Testosterone,
+  "tcyp": TestosteroneCypionate,
+  "testosterone cypionate": TestosteroneCypionate,
+  "hydrocortisone": Hydrocortisone,
+  "hydrokortison": Hydrocortisone,
+  "hydrocortisone_ref": HydrocortisoneRef,
+  "hydrocortisone_reference": HydrocortisoneRef,
+  "hydrocortisone-ref": HydrocortisoneRef,
+  "hydrocortisone-reference": HydrocortisoneRef,
+  "hydrocortisone ref": HydrocortisoneRef,
+  "hydrocortisone reference": HydrocortisoneRef,
+  "hydrocortisone (reference)": HydrocortisoneRef,
+  "hydrocortisone (ref)": HydrocortisoneRef,
+  "prednisolone": Prednisolone,
+  "prednisolon": Prednisolone,
+  "prednisone": Prednisone,
+  "prednison": Prednisone,
+  "methylprednisolone": Methylprednisolone,
+  "methylprednisolon": Methylprednisolone,
+  "betamethasone": Betamethasone,
+  "dexamethasone": Betamethasone,
+  "glucocorticoid": Glucocorticoid,
+  "glucocorticoids": Glucocorticoid,
+}
 
-def drug_db(drug_string: str) -> Optional[type]:
-  if drug_string.lower() in ["estradiol", "e2"]:
-    return Estradiol
-  if drug_string.lower() in ["estradiol gel", "estrogel", "gynokadin"]:
-    return EstradiolGel
-  if drug_string.lower() in ["estradiolvalerate", "estradiol valerate", "ev"]:
-    return EstradiolValerate
-  if drug_string.lower() in ["estradiolcypionate", "estradiol cypionate", "ecyp", "ecy", "ec"]:
-    return EstradiolCypionate
-  if drug_string.lower() in ["methylphenidate", "ritalin", "MPH"]:
-    return Methylphenidate
-  if drug_string.lower() in ["lisdexamphetamine", "elvanse", "lisdex", "LDX"]:
-    return Lisdexamphetamine
-  if drug_string.lower() in ["amphetamine", "dexamphetamine"]:
-    return Dexamphetamine
-  if drug_string.lower() in ["cpa", "cypro", 'cyproterone', 'cyproterone acetate']:
-    return CyproteroneAcetate
-  if drug_string.lower() in ["t", "testo", "testosterone"]:
-    return Testosterone
-  if drug_string.lower() in ["tcyp", "testosterone cypionate"]:
-    return TestosteroneCypionate
-  if drug_string.lower() in ["hydrocortisone", "hydrokortison"]:
-    return Hydrocortisone
-  if drug_string.lower() in ["hydrocortisone_ref", "hydrocortisone_reference",
-                             "hydrocortisone-ref", "hydrocortisone-reference",
-                             "hydrocortisone ref", "hydrocortisone reference",
-                             "hydrocortisone (reference)",
-                             ]:
-    return HydrocortisoneRef
-  if drug_string.lower() in ["prednisolone", "prednisolon"]:
-    return Prednisolone
-  if drug_string.lower() in ["methylprednisolone", "methylprednisolon"]:
-    return Methylprednisolone
-  if drug_string.lower() in ["betamethasone", "dexamethasone"]:
-    return Betamethasone
-  if drug_string.lower() in ["prednisone", "prednison"]:
-    return Prednisone
-  if drug_string.lower() in ["glucocorticoid", "glucocorticoids"]:
-    return Glucocorticoid
+def drug_db(drug_string: str, additional_drugs: Optional[Dict[str, type]] = None) -> Optional[type | Drug]:
+  if drug_string.lower() in BASE_DRUG_DB:
+    return BASE_DRUG_DB[drug_string.lower()]
+
+  if additional_drugs is not None and drug_string.lower() in additional_drugs:
+    return additional_drugs[drug_string.lower()]
+
   return None
 
-def available_drugs() -> List[str]:
-  return [
-    Estradiol.name,
-    EstradiolGel.name,
-    EstradiolValerate.name,
-    EstradiolCypionate.name,
-    Methylphenidate.name,
-    Dexamphetamine.name,
-    Lisdexamphetamine.name,
-    CyproteroneAcetate.name,
-    Testosterone.name,
-    TestosteroneCypionate.name,
-    Hydrocortisone.name,
-    HydrocortisoneRef.name,
-    Prednisolone.name,
-    Methylprednisolone.name,
-    Betamethasone.name,
-    Prednisone.name,
-    Glucocorticoid.name,
-  ]
+def available_drugs(additional_drugs: Optional[Dict[str, type]] = None) -> List[str]:
+  drugs: set[str] = set(BASE_DRUG_DB.keys())
+  for drug in additional_drugs.keys():
+    drugs.add(drug)
+  return list(drugs)
