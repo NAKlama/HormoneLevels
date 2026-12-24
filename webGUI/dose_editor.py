@@ -510,6 +510,11 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .model-events {{ border: 1px solid #d5dbe1; display: grid; gap: .75rem; padding: .75rem; }}
     .model-event-entries {{ display: grid; gap: .75rem; }}
     .model-event {{ align-items: end; background: white; border: 1px solid #d5dbe1; border-radius: 6px; display: grid; gap: .75rem; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: .75rem; }}
+    .graph-fields {{ display: grid; gap: .75rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .graph-lists {{ display: grid; gap: .75rem; }}
+    .graph-entries {{ display: grid; gap: .75rem; }}
+    .graph-entry {{ align-items: end; background: white; border: 1px solid #d5dbe1; display: grid; gap: .75rem; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; padding: .75rem; }}
+    .graph-entry .graph-range-fields {{ display: grid; gap: .75rem; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
     .chart-gallery {{ display: grid; gap: 1rem; grid-template-columns: 140px minmax(0, 1fr); align-items: start; }}
     .chart-thumbnails {{ display: grid; gap: .5rem; }}
     .chart-thumbnail {{ border: 2px solid transparent; border-radius: 4px; display: block; padding: 2px; }}
@@ -528,7 +533,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
       main {{ padding: 1rem; }}
       form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
       .drug-entry {{ grid-template-columns: 1fr; }}
-      .model-fields, .model-event {{ grid-template-columns: 1fr; }}
+      .model-fields, .model-event, .graph-fields, .graph-entry, .graph-entry .graph-range-fields {{ grid-template-columns: 1fr; }}
       .chart-gallery {{ grid-template-columns: 1fr; }}
       .chart-thumbnails {{ grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); }}
     }}
@@ -960,6 +965,418 @@ def _render_model_editor(selected_config: str, section: str, value: Any,
       </script>'''
 
 
+def _graph_value(data: Dict[str, Any], names: Tuple[str, ...], default: Any) -> Any:
+  return next((data[name] for name in names if name in data), default)
+
+
+def _graph_number_text(value: Any, default: str = '') -> str:
+  if isinstance(value, bool) or value is None:
+    return default
+  if isinstance(value, (int, float)):
+    try:
+      if math.isfinite(value):
+        return str(value)
+    except OverflowError:
+      pass
+  return default
+
+
+def _graph_pair_text(value: Any, default: Tuple[str, str] = ('', '')) -> Tuple[str, str]:
+  if isinstance(value, (tuple, list)) and len(value) == 2:
+    return (_graph_number_text(value[0]), _graph_number_text(value[1]))
+  return default
+
+
+def _graph_plot_rows(value: Any) -> list:
+  plots = [value] if isinstance(value, dict) else value
+  if not isinstance(plots, list):
+    return []
+  rows = []
+  for plot in plots:
+    if not isinstance(plot, dict):
+      continue
+    time_absolute = plot.get('time_absolute')
+    start_day = _graph_value(plot, ('start_day', 'start-day', 'start'), None)
+    past_days = _graph_value(plot, ('past_days', 'past-days', 'past'), None)
+    if past_days is None and time_absolute is not True and start_day is None:
+      past_days = plot.get('begin_day')
+    absolute = start_day is not None or time_absolute is True
+    if absolute:
+      begin = start_day if start_day is not None else plot.get('begin_day', 0)
+      end = _graph_value(plot, ('end_day', 'end-day', 'end'), None)
+      if end is None:
+        end = plot.get('end_day', int(begin) + 90 if str(begin).lstrip('-').isdigit() else 90)
+      past_value, future_value = '', ''
+      start_value, end_value = _graph_number_text(begin, '0'), _graph_number_text(end, '90')
+    else:
+      past_value = _graph_number_text(past_days, '1')
+      future = _graph_value(plot, ('future_days', 'future-days', 'future'), None)
+      if future is None:
+        future = plot.get('end_day', 14)
+      future_value = _graph_number_text(future, '14')
+      start_value, end_value = '', ''
+    y_min, y_max = _graph_pair_text(_graph_value(plot, ('y_window', 'y-window'), None))
+    rows.append({
+      'mode': 'absolute' if absolute else 'relative',
+      'past_days': past_value,
+      'future_days': future_value,
+      'start_day': start_value,
+      'end_day': end_value,
+      'title': str(plot.get('title', '') or ''),
+      'x_ticks': _graph_number_text(_graph_value(plot, ('x_ticks', 'x-ticks'), 7), '7'),
+      'y_min': y_min,
+      'y_max': y_max,
+    })
+  return rows
+
+
+def _graph_band_rows(value: Any) -> list:
+  bands = [value] if isinstance(value, dict) else value
+  if not isinstance(bands, list):
+    return []
+  rows = []
+  for band in bands:
+    if not isinstance(band, dict):
+      continue
+    rows.append({
+      'color': str(_graph_value(band, ('color', 'colour'), '') or ''),
+      'min': _graph_number_text(band.get('min')),
+      'max': _graph_number_text(band.get('max')),
+      'alpha': _graph_number_text(band.get('alpha')),
+    })
+  return rows
+
+
+def _graph_form_values(graph_data: Any = None, form: Any = None) -> Dict[str, Any]:
+  if form is not None:
+    def field(name: str, default: str = '') -> str:
+      return str(form.get(f'graph_{name}', default)).strip()
+
+    def field_rows(name: str) -> list:
+      return form.getall(f'graph_{name}')
+
+    plot_fields = {
+      key: field_rows(f'plot_{key}')
+      for key in ('mode', 'past_days', 'future_days', 'start_day', 'end_day',
+                  'title', 'x_ticks', 'y_min', 'y_max')
+    }
+    plot_count = max((len(values) for values in plot_fields.values()), default=0)
+    plots = []
+    for index in range(plot_count):
+      plots.append({
+        key: values[index] if index < len(values) else default
+        for key, values, default in (
+          ('mode', plot_fields['mode'], 'relative'),
+          ('past_days', plot_fields['past_days'], '1'),
+          ('future_days', plot_fields['future_days'], '14'),
+          ('start_day', plot_fields['start_day'], '0'),
+          ('end_day', plot_fields['end_day'], '90'),
+          ('title', plot_fields['title'], ''),
+          ('x_ticks', plot_fields['x_ticks'], '7'),
+          ('y_min', plot_fields['y_min'], ''),
+          ('y_max', plot_fields['y_max'], ''),
+        )
+      })
+
+    band_fields = {
+      key: field_rows(f'band_{key}') for key in ('color', 'min', 'max', 'alpha')
+    }
+    band_count = max((len(values) for values in band_fields.values()), default=0)
+    bands = [
+      {
+        key: values[index] if index < len(values) else default
+        for key, values, default in (
+          ('color', band_fields['color'], ''),
+          ('min', band_fields['min'], ''),
+          ('max', band_fields['max'], ''),
+          ('alpha', band_fields['alpha'], ''),
+        )
+      }
+      for index in range(band_count)
+    ]
+    return {
+      'y_min': field('y_min'),
+      'y_max': field('y_max'),
+      'two_std_dev_in_band': form.get('graph_two_std_dev_in_band') == 'true',
+      'units_value': field('units_value'),
+      'units_unit': field('units_unit'),
+      'confidence': form.get('graph_confidence') == 'true',
+      'x_label': field('x_label'),
+      'y_label': field('y_label'),
+      'x_offset': field('x_offset'),
+      'deactivate_full_plot': form.get('graph_deactivate_full_plot') == 'true',
+      'prediction_error': form.get('graph_prediction_error') == 'true',
+      'use_x_date': form.get('graph_use_x_date') == 'true',
+      'plots': plots,
+      'bands': bands,
+    }
+
+  graph_data = graph_data if isinstance(graph_data, dict) else {}
+  y_min, y_max = _graph_pair_text(
+    _graph_value(graph_data, ('y_window', 'y-window'), None), ('0', '400'))
+  units_value, units_unit = _model_time_parts(graph_data.get('units'), 1, 'hours')
+
+  def boolean(names: Tuple[str, ...], default: bool) -> bool:
+    value = _graph_value(graph_data, names, default)
+    if isinstance(value, bool):
+      return value
+    return str(value).strip().lower() in ('true', 'yes', '1', 'on')
+
+  return {
+    'y_min': y_min,
+    'y_max': y_max,
+    'two_std_dev_in_band': boolean(('two_std_dev_in_band', 'two-std-dev-in-band'), True),
+    'units_value': units_value,
+    'units_unit': units_unit,
+    'confidence': boolean(('confidence',), True),
+    'x_label': str(_graph_value(graph_data, ('x_label', 'x-label'), 'Time (days)')),
+    'y_label': str(_graph_value(graph_data, ('y_label', 'y-label'), 'Estimated blood levels (ng/l)')),
+    'x_offset': _graph_number_text(_graph_value(graph_data, ('x_offset', 'x-offset'), 0), '0'),
+    'deactivate_full_plot': boolean(('deactivate_full_plot', 'deactivate-full-plot'), False),
+    'prediction_error': boolean(('prediction_error', 'prediction-error'), False),
+    'use_x_date': boolean(('use_x_date', 'use-x-date'), False),
+    'plots': _graph_plot_rows(graph_data.get('plots')),
+    'bands': _graph_band_rows(graph_data.get('bands')),
+  }
+
+
+def _graph_integer(value: str, label: str, minimum: Optional[int] = None) -> int:
+  try:
+    parsed = int(value)
+  except (TypeError, ValueError) as error:
+    raise ValueError(f'{label} must be a whole number') from error
+  if minimum is not None and parsed < minimum:
+    raise ValueError(f'{label} must be at least {minimum}')
+  return parsed
+
+
+def _graph_number(value: str, label: str) -> float:
+  try:
+    parsed = float(value)
+  except (TypeError, ValueError) as error:
+    raise ValueError(f'{label} must be a number') from error
+  if not math.isfinite(parsed):
+    raise ValueError(f'{label} must be a finite number')
+  return int(parsed) if parsed.is_integer() else parsed
+
+
+def _parse_graph_form(form: Any) -> Dict[str, Any]:
+  values = _graph_form_values(form=form)
+  y_min = _graph_number(values['y_min'], 'Graph minimum value')
+  y_max = _graph_number(values['y_max'], 'Graph maximum value')
+  if y_min >= y_max:
+    raise ValueError('Graph minimum value must be less than its maximum value')
+
+  units_unit = values['units_unit']
+  if units_unit not in MODEL_TIME_UNIT_MICROSECONDS:
+    raise ValueError('Choose a supported graph time unit')
+  units_value = _graph_integer(values['units_value'], 'Graph units value', 1)
+  try:
+    timedelta(microseconds=units_value * MODEL_TIME_UNIT_MICROSECONDS[units_unit])
+  except OverflowError as error:
+    raise ValueError('Graph units duration is too large') from error
+
+  try:
+    x_offset = int(values['x_offset'])
+  except ValueError as error:
+    raise ValueError('Graph x offset must be a whole number') from error
+
+  plots = []
+  for index, row in enumerate(values['plots'], start=1):
+    mode = row['mode']
+    if mode not in ('relative', 'absolute'):
+      raise ValueError(f'Choose a supported range type for plot {index}')
+    if mode == 'relative':
+      begin_day = _graph_integer(row['past_days'], f'Plot {index} past days', 0)
+      end_day = _graph_integer(row['future_days'], f'Plot {index} future days', 0)
+      plot = {'past_days': begin_day, 'future_days': end_day}
+    else:
+      begin_day = _graph_integer(row['start_day'], f'Plot {index} start day')
+      end_day = _graph_integer(row['end_day'], f'Plot {index} end day')
+      if begin_day >= end_day:
+        raise ValueError(f'Plot {index} start must be less than its end')
+      plot = {'start_day': begin_day, 'end_day': end_day}
+    plot['x_ticks'] = _graph_integer(row['x_ticks'], f'Plot {index} x ticks', 1)
+    if row['title'].strip():
+      plot['title'] = row['title'].strip()
+    if row['y_min'] or row['y_max']:
+      if not row['y_min'] or not row['y_max']:
+        raise ValueError(f'Plot {index} minimum and maximum values must both be provided')
+      plot_y_min = _graph_number(row['y_min'], f'Plot {index} minimum value')
+      plot_y_max = _graph_number(row['y_max'], f'Plot {index} maximum value')
+      if plot_y_min >= plot_y_max:
+        raise ValueError(f'Plot {index} minimum value must be less than its maximum value')
+      plot['y_window'] = [plot_y_min, plot_y_max]
+    plots.append(plot)
+
+  bands = []
+  for index, row in enumerate(values['bands'], start=1):
+    color = row['color'].strip()
+    if not color:
+      raise ValueError(f'Band {index} color is required')
+    band_min = _graph_number(row['min'], f'Band {index} minimum value')
+    band_max = _graph_number(row['max'], f'Band {index} maximum value')
+    if band_min >= band_max:
+      raise ValueError(f'Band {index} minimum value must be less than its maximum value')
+    band = {'color': color, 'min': band_min, 'max': band_max}
+    if row['alpha']:
+      alpha = _graph_number(row['alpha'], f'Band {index} alpha')
+      if not 0 <= alpha <= 1:
+        raise ValueError(f'Band {index} alpha must be between 0 and 1')
+      band['alpha'] = alpha
+    bands.append(band)
+
+  return {
+    'y_window': [y_min, y_max],
+    'two_std_dev_in_band': values['two_std_dev_in_band'],
+    'units': {'unit': units_unit, 'value': units_value},
+    'plots': plots,
+    'confidence': values['confidence'],
+    'x_label': values['x_label'],
+    'y_label': values['y_label'],
+    'x_offset': x_offset,
+    'deactivate_full_plot': values['deactivate_full_plot'],
+    'prediction_error': values['prediction_error'],
+    'use_x_date': values['use_x_date'],
+    'bands': bands,
+  }
+
+
+def _render_graph_plot_row(row: Dict[str, str]) -> str:
+  mode = row.get('mode', 'relative')
+  relative_selected = ' selected' if mode == 'relative' else ''
+  absolute_selected = ' selected' if mode == 'absolute' else ''
+  relative_hidden = '' if mode == 'relative' else ' hidden'
+  absolute_hidden = '' if mode == 'absolute' else ' hidden'
+  return f'''<div class="graph-entry graph-plot">
+      <label>Range type<select name="graph_plot_mode" class="graph-plot-mode">
+        <option value="relative"{relative_selected}>Relative days</option>
+        <option value="absolute"{absolute_selected}>Absolute days</option>
+      </select></label>
+      <label>Plot title<input name="graph_plot_title" value="{escape(row.get('title', ''), quote=True)}"></label>
+      <label>X-axis ticks<input type="number" name="graph_plot_x_ticks" min="1" step="1" value="{escape(row.get('x_ticks', '7'), quote=True)}" required></label>
+      <div class="graph-range-fields graph-plot-relative"{relative_hidden}>
+        <label>Past days<input type="number" name="graph_plot_past_days" step="1" value="{escape(row.get('past_days', '1'), quote=True)}" required></label>
+        <label>Future days<input type="number" name="graph_plot_future_days" step="1" value="{escape(row.get('future_days', '14'), quote=True)}" required></label>
+      </div>
+      <div class="graph-range-fields graph-plot-absolute"{absolute_hidden}>
+        <label>Start day<input type="number" name="graph_plot_start_day" step="1" value="{escape(row.get('start_day', '0'), quote=True)}" required></label>
+        <label>End day<input type="number" name="graph_plot_end_day" step="1" value="{escape(row.get('end_day', '90'), quote=True)}" required></label>
+      </div>
+      <div class="graph-range-fields">
+        <label>Minimum Y value (optional)<input type="number" name="graph_plot_y_min" step="any" value="{escape(row.get('y_min', ''), quote=True)}"></label>
+        <label>Maximum Y value (optional)<input type="number" name="graph_plot_y_max" step="any" value="{escape(row.get('y_max', ''), quote=True)}"></label>
+      </div>
+      <button type="button" class="remove-graph-plot">Delete plot</button>
+    </div>'''
+
+
+def _render_graph_band_row(row: Dict[str, str]) -> str:
+  return f'''<div class="graph-entry graph-band">
+      <label>Color<input name="graph_band_color" value="{escape(row.get('color', ''), quote=True)}" required></label>
+      <label>Minimum value<input type="number" name="graph_band_min" step="any" value="{escape(row.get('min', ''), quote=True)}" required></label>
+      <label>Maximum value<input type="number" name="graph_band_max" step="any" value="{escape(row.get('max', ''), quote=True)}" required></label>
+      <label>Alpha (optional)<input type="number" name="graph_band_alpha" min="0" max="1" step="any" value="{escape(row.get('alpha', ''), quote=True)}"></label>
+      <button type="button" class="remove-graph-band">Delete band</button>
+    </div>'''
+
+
+def _graph_time_unit_options(selected_unit: str) -> str:
+  return ''.join(
+    f'<option value="{unit}"{" selected" if selected_unit == unit else ""}>{label}</option>'
+    for unit, label in MODEL_TIME_UNITS
+  )
+
+
+def _render_graph_editor(selected_config: str, section: str, value: Any,
+                         values_override: Optional[Dict[str, Any]] = None) -> str:
+  values = _graph_form_values(value) if values_override is None else values_override
+  plot_rows = ''.join(_render_graph_plot_row(row) for row in values['plots'])
+  band_rows = ''.join(_render_graph_band_row(row) for row in values['bands'])
+  plot_template = _render_graph_plot_row({
+    'mode': 'relative', 'past_days': '1', 'future_days': '14', 'start_day': '0',
+    'end_day': '90', 'title': '', 'x_ticks': '7', 'y_min': '', 'y_max': '',
+  })
+  band_template = _render_graph_band_row({'color': '', 'min': '', 'max': '', 'alpha': ''})
+  boolean_fields = (
+    ('two_std_dev_in_band', 'Two standard deviations in band'),
+    ('confidence', 'Confidence'),
+    ('deactivate_full_plot', 'Deactivate full plot'),
+    ('prediction_error', 'Prediction error'),
+    ('use_x_date', 'Use dates on X axis'),
+  )
+  boolean_inputs = ''.join(
+    f'<label class="checkbox-label">{label}<input type="checkbox" '
+    f'name="graph_{name}" value="true"{" checked" if values[name] else ""}></label>'
+    for name, label in boolean_fields
+  )
+  return f'''<form class="section-editor graph-editor" action="/configuration/save" method="post">
+        <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+        <input type="hidden" name="section" value="{escape(section, quote=True)}">
+        <div class="graph-fields">
+          <label>Minimum value<input type="number" name="graph_y_min" step="any" value="{escape(values['y_min'], quote=True)}" required></label>
+          <label>Maximum value<input type="number" name="graph_y_max" step="any" value="{escape(values['y_max'], quote=True)}" required></label>
+          <label>Graph units value<input type="number" name="graph_units_value" min="1" step="1" value="{escape(values['units_value'], quote=True)}" required></label>
+          <label>Graph units unit<select name="graph_units_unit" required>{_graph_time_unit_options(values['units_unit'])}</select></label>
+          <label>X-axis label<input name="graph_x_label" value="{escape(values['x_label'], quote=True)}" required></label>
+          <label>Y-axis label<input name="graph_y_label" value="{escape(values['y_label'], quote=True)}" required></label>
+          <label>X offset<input type="number" name="graph_x_offset" step="1" value="{escape(values['x_offset'], quote=True)}" required></label>
+          {boolean_inputs}
+        </div>
+        <fieldset class="graph-lists">
+          <legend>Plots</legend>
+          <div class="graph-entries" id="graph-plot-entries">{plot_rows}</div>
+          <button type="button" id="add-graph-plot">Add plot</button>
+        </fieldset>
+        <template id="graph-plot-template">{plot_template}</template>
+        <fieldset class="graph-lists">
+          <legend>Bands</legend>
+          <div class="graph-entries" id="graph-band-entries">{band_rows}</div>
+          <button type="button" id="add-graph-band">Add band</button>
+        </fieldset>
+        <template id="graph-band-template">{band_template}</template>
+        <button type="submit">Save Graph</button>
+      </form>
+      <script>
+        const graphPlotEntries = document.getElementById('graph-plot-entries');
+        const graphPlotTemplate = document.getElementById('graph-plot-template');
+        function configureGraphPlot(row) {{
+          const absolute = row.querySelector('.graph-plot-mode').value === 'absolute';
+          row.querySelectorAll('.graph-plot-relative input').forEach((input) => {{
+            input.required = !absolute;
+          }});
+          row.querySelectorAll('.graph-plot-absolute input').forEach((input) => {{
+            input.required = absolute;
+          }});
+          row.querySelector('.graph-plot-relative').hidden = absolute;
+          row.querySelector('.graph-plot-absolute').hidden = !absolute;
+        }}
+        graphPlotEntries.querySelectorAll('.graph-plot').forEach(configureGraphPlot);
+        document.getElementById('add-graph-plot').addEventListener('click', () => {{
+          const row = graphPlotTemplate.content.firstElementChild.cloneNode(true);
+          graphPlotEntries.append(row);
+          configureGraphPlot(row);
+          row.querySelector('.graph-plot-mode').focus();
+        }});
+        graphPlotEntries.addEventListener('change', (event) => {{
+          if (event.target.matches('.graph-plot-mode')) configureGraphPlot(event.target.closest('.graph-plot'));
+        }});
+        graphPlotEntries.addEventListener('click', (event) => {{
+          if (event.target.closest('.remove-graph-plot')) event.target.closest('.graph-plot').remove();
+        }});
+        const graphBandEntries = document.getElementById('graph-band-entries');
+        const graphBandTemplate = document.getElementById('graph-band-template');
+        document.getElementById('add-graph-band').addEventListener('click', () => {{
+          const row = graphBandTemplate.content.firstElementChild.cloneNode(true);
+          graphBandEntries.append(row);
+          row.querySelector('input[name="graph_band_color"]').focus();
+        }});
+        graphBandEntries.addEventListener('click', (event) => {{
+          if (event.target.closest('.remove-graph-band')) event.target.closest('.graph-band').remove();
+        }});
+      </script>'''
+
+
 def _available_drug_names() -> list:
   project_root = Path(__file__).resolve().parents[1]
   if str(project_root) not in sys.path:
@@ -1175,7 +1592,8 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
                                section_override: Optional[Tuple[str, str]] = None,
                                selected_section: Optional[str] = None,
                                drug_rows_override: Optional[list] = None,
-                               model_values_override: Optional[Dict[str, Any]] = None) -> str:
+                               model_values_override: Optional[Dict[str, Any]] = None,
+                               graph_values_override: Optional[Dict[str, Any]] = None) -> str:
   message = ''
   if error:
     message = f'<p class="error" role="alert">{escape(error)}</p>'
@@ -1194,6 +1612,9 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     elif SECTION_ALIASES.get(str(section)) == 'model':
       values_override = model_values_override if str(section) == selected_section else None
       section_editor = _render_model_editor(selected_config, str(section), value, values_override)
+    elif SECTION_ALIASES.get(str(section)) == 'graph':
+      values_override = graph_values_override if str(section) == selected_section else None
+      section_editor = _render_graph_editor(selected_config, str(section), value, values_override)
     elif SECTION_ALIASES.get(str(section)) == 'doses':
       section_editor = _render_dose_storage_editor(
         selected_config, str(section), config_files[selected_config], config_data)
@@ -1718,6 +2139,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         updated_section = _parse_drug_form(request.forms)
       elif SECTION_ALIASES.get(section) == 'model':
         updated_section = _parse_model_form(request.forms)
+      elif SECTION_ALIASES.get(section) == 'graph':
+        updated_section = _parse_graph_form(request.forms)
       elif SECTION_ALIASES.get(section) == 'doses':
         raise ValueError('Use the dose storage controls to move doses between files')
       else:
@@ -1739,7 +2162,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                         drug_rows_override=_drug_form_rows(request.forms)
                                         if SECTION_ALIASES.get(section) == 'drugs' else None,
                                         model_values_override=_model_form_values(form=request.forms)
-                                        if SECTION_ALIASES.get(section) == 'model' else None)
+                                        if SECTION_ALIASES.get(section) == 'model' else None,
+                                        graph_values_override=_graph_form_values(form=request.forms)
+                                        if SECTION_ALIASES.get(section) == 'graph' else None)
 
     redirect_query = urlencode({'config': selected_config, 'saved': '1', 'section': section})
     return redirect(f'/configuration?{redirect_query}', code=303)

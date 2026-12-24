@@ -155,7 +155,7 @@ doses:
     page = self.request('/doses')
     self.assertIn('<tr class="commented-dose">', page['body'])
     self.assertIn('.commented-dose { color: #7a858f; }', page['body'])
-    self.assertIn('>Uncomment</button>', page['body'])
+    self.assertIn('>Reactivate</button>', page['body'])
     self.assertIn('onsubmit="return confirm(\'Delete this commented dose?\');"', page['body'])
 
     uncommented = self.request('/doses/comment', 'POST', {
@@ -824,6 +824,100 @@ model:
     self.assertIn('name="model_event_transition_value"', page['body'])
     self.assertIn('id="add-model-event"', page['body'])
     self.assertIn('id="configuration-tab-1" role="tab" aria-selected="true"', page['body'])
+
+  def test_graph_section_has_structured_fields_and_editable_lists(self):
+    page = self.request('/configuration?section=graph')
+
+    self.assertEqual(page['status'], 200)
+    for field in (
+        'graph_y_min', 'graph_y_max', 'graph_units_value', 'graph_units_unit',
+        'graph_two_std_dev_in_band', 'graph_confidence', 'graph_x_label',
+        'graph_y_label', 'graph_x_offset', 'graph_deactivate_full_plot',
+        'graph_prediction_error', 'graph_use_x_date', 'graph_plot_mode',
+        'graph_plot_past_days', 'graph_plot_future_days', 'graph_plot_start_day',
+        'graph_plot_end_day', 'graph_plot_title', 'graph_plot_x_ticks',
+        'graph_plot_y_min', 'graph_plot_y_max', 'graph_band_color',
+        'graph_band_min', 'graph_band_max', 'graph_band_alpha',
+    ):
+      self.assertIn(f'name="{field}"', page['body'])
+    self.assertIn('id="add-graph-plot"', page['body'])
+    self.assertIn('id="add-graph-band"', page['body'])
+    self.assertIn('id="configuration-tab-2" role="tab" aria-selected="true"', page['body'])
+
+  def test_graph_section_saves_data_accepted_by_parse_graph(self):
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'graph',
+      'graph_y_min': '-0.5',
+      'graph_y_max': '100.25',
+      'graph_units_value': '30',
+      'graph_units_unit': 'minutes',
+      'graph_two_std_dev_in_band': 'true',
+      'graph_deactivate_full_plot': 'true',
+      'graph_use_x_date': 'true',
+      'graph_x_label': 'Time since start',
+      'graph_y_label': 'Level',
+      'graph_x_offset': '-2',
+      'graph_plot_mode': ['relative', 'absolute'],
+      'graph_plot_past_days': ['7', ''],
+      'graph_plot_future_days': ['3', ''],
+      'graph_plot_start_day': ['', '-30'],
+      'graph_plot_end_day': ['', '60'],
+      'graph_plot_title': ['Recent', 'Long term'],
+      'graph_plot_x_ticks': ['1', '7'],
+      'graph_plot_y_min': ['', '-1.5'],
+      'graph_plot_y_max': ['', '10.5'],
+      'graph_band_color': ['#ff0000', '#00ff00'],
+      'graph_band_min': ['0', '10'],
+      'graph_band_max': ['10', '20'],
+      'graph_band_alpha': ['0.1', ''],
+    })
+
+    self.assertEqual(saved['status'], 303)
+    updated = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    parser = YAMLparser.__new__(YAMLparser)
+    parser.parse_graph({'graph': updated['graph']})
+    self.assertEqual(parser.graph['y_window'], (-0.5, 100.25))
+    self.assertEqual(parser.graph['units'].total_seconds(), 1800)
+    self.assertTrue(parser.graph['two_std_dev_in_band'])
+    self.assertFalse(parser.graph['confidence'])
+    self.assertTrue(parser.graph['deactivate_full_plot'])
+    self.assertFalse(parser.graph['prediction_error'])
+    self.assertTrue(parser.graph['use_x_date'])
+    self.assertEqual(parser.graph['x_offset'], -2)
+    self.assertEqual(parser.graph['x_label'], 'Time since start')
+    self.assertEqual(parser.graph['y_label'], 'Level')
+    self.assertEqual(parser.graph['plots'][0]['begin_day'], 7)
+    self.assertEqual(parser.graph['plots'][0]['end_day'], 3)
+    self.assertFalse(parser.graph['plots'][0]['time_absolute'])
+    self.assertEqual(parser.graph['plots'][1]['begin_day'], -30)
+    self.assertEqual(parser.graph['plots'][1]['end_day'], 60)
+    self.assertTrue(parser.graph['plots'][1]['time_absolute'])
+    self.assertEqual(parser.graph['plots'][1]['y_window'], (-1.5, 10.5))
+    self.assertEqual(parser.graph['bands'][0]['alpha'], 0.1)
+    self.assertIsNone(parser.graph['bands'][1]['alpha'])
+    self.assertEqual(len(list(self.directory.glob('config.yaml.backup-*'))), 1)
+
+  def test_invalid_graph_section_is_not_saved_or_backed_up(self):
+    original_config = self.config_path.read_text(encoding='utf-8')
+    saved = self.request('/configuration/save', 'POST', {
+      'config': 'config.yaml',
+      'section': 'graph',
+      'graph_y_min': '10',
+      'graph_y_max': '1',
+      'graph_units_value': '1',
+      'graph_units_unit': 'hours',
+      'graph_x_label': 'Time',
+      'graph_y_label': 'Level',
+      'graph_x_offset': '0',
+    })
+
+    self.assertEqual(saved['status'], 400)
+    self.assertIn('Graph minimum value must be less than its maximum value', saved['body'])
+    self.assertIn('id="configuration-tab-2" role="tab" aria-selected="true"', saved['body'])
+    self.assertIn('name="graph_y_min" step="any" value="10"', saved['body'])
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), original_config)
+    self.assertEqual(list(self.directory.glob('config.yaml.backup-*')), [])
 
   def test_model_section_saves_data_accepted_by_parse_model(self):
     saved = self.request('/configuration/save', 'POST', {

@@ -37,7 +37,10 @@ to validate and update just that part of the selected configuration. The Model
 editor provides fields for the start date, time step, forecast horizon, and
 corrected standard deviation, along with addable/removable dated events and
 their transition durations. It saves the model keys and duration mappings
-accepted by `parser.yaml_parser.YAMLparser.parse_model`.
+accepted by `parser.yaml_parser.YAMLparser.parse_model`. The Graph editor
+provides structured options, minimum/maximum Y values, and editable plot and
+band lists; it validates and saves the values in the shape accepted by
+`parser.yaml_parser.YAMLparser.parse_graph`.
 
 Dose changes are written to the path declared by `doses.file` when present;
 otherwise, inline `doses` in the selected configuration are updated. The

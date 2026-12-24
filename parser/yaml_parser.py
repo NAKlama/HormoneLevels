@@ -492,7 +492,8 @@ class YAMLparser(object):
       graph = raw_data['graphs']
     if graph is not None:
       assert(isinstance(graph, dict))
-      y_window_raw = self._parse_tuple(graph, ["y_window", "y-window"], 2, check_type=int, default=y_window)
+      y_window_raw = self._parse_tuple(graph, ["y_window", "y-window"], 2,
+                                       check_type=[float, int], default=y_window)
       assert y_window_raw is not None
       y_w_0, y_w_1 = y_window_raw
       y_window = (y_w_0, y_w_1)
