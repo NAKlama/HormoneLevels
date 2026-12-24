@@ -10,3 +10,4 @@ Backups:
 Web Server:
   host: 127.0.0.1
   port: 8888
+  allowed_networks: []

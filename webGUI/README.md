@@ -30,8 +30,12 @@ regeneration off, expired charts remain available until selecting a chart or
 using the refresh button. The Options page has three tabs: `Caching`, `Backups`,
 and `Web Server`. `Web Server` controls the bind address and port for the next app
 start; command-line `--host` and `--port` arguments override the saved values.
-Binding beyond localhost makes the editor available to other machines on the
-network. Settings are saved in `webGUI.yaml` in the configuration directory,
+The allowed IP addresses/networks list takes effect immediately and can restrict
+requests by the client address seen by the app; entries may be individual
+IPv4/IPv6 addresses or CIDR networks, one per line (for example, `10.1.5.0/24`).
+An empty list accepts connections from any address. Behind a reverse proxy, the
+app sees the proxy's address. Binding beyond localhost makes the editor available
+to other machines on the network. Settings are saved in `webGUI.yaml` in the configuration directory,
 grouped under `Caching`, `Backups`, and `Web Server`. Existing flat settings and
 settings in the former `.hormone_levels_webgui.json` file are loaded as migration
 fallbacks and written in the grouped format when next saved. Saving a dose

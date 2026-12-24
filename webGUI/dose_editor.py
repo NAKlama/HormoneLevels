@@ -5,6 +5,7 @@ import difflib
 from html import escape
 import hashlib
 from importlib import import_module
+import ipaddress
 import json
 import math
 import os
@@ -15,10 +16,10 @@ import sys
 import tempfile
 from threading import Lock, Thread
 from time import monotonic
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 
-from bottle import Bottle, redirect, request, response, run, static_file
+from bottle import Bottle, abort, redirect, request, response, run, static_file
 import yaml
 
 
@@ -78,6 +79,34 @@ MODEL_TIME_UNIT_MICROSECONDS = {
 }
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PLOT_RENDER_LOCK = Lock()
+
+
+def _normalise_allowed_networks(values: Any) -> List[str]:
+  if isinstance(values, str):
+    entries = values.splitlines()
+  elif isinstance(values, list):
+    entries = values
+  else:
+    raise ValueError('Allowed IP addresses/networks must be a list')
+  networks = []
+  seen = set()
+  for value in entries:
+    if not isinstance(value, str):
+      raise ValueError('Each allowed IP address/network must be text')
+    entry = value.strip()
+    if not entry:
+      continue
+    try:
+      if '/' in entry:
+        normalized = ipaddress.ip_network(entry, strict=False).with_prefixlen
+      else:
+        normalized = str(ipaddress.ip_address(entry))
+    except ValueError as error:
+      raise ValueError(f'Invalid allowed IP address or network: {entry}') from error
+    if normalized not in seen:
+      networks.append(normalized)
+      seen.add(normalized)
+  return networks
 
 
 def _read_yaml(path: Path) -> Dict[str, Any]:
@@ -1987,6 +2016,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     **BACKUP_RETENTION_DEFAULTS,
     'server_host': '127.0.0.1',
     'server_port': 8888,
+    'server_allowed_networks': [],
   }
 
   def load_plot_settings() -> Dict[str, Any]:
@@ -2005,6 +2035,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     backup_group = settings.get('Backups')
     if not isinstance(backup_group, dict):
       backup_group = settings
+    if 'Web Server' in settings and not isinstance(settings['Web Server'], dict):
+      raise ValueError('Web Server settings must be a mapping')
     web_server = settings.get('Web Server')
     if not isinstance(web_server, dict):
       web_server = settings
@@ -2017,6 +2049,11 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     }
     server_host = web_server.get('host', default_settings['server_host'])
     server_port = web_server.get('port', default_settings['server_port'])
+    try:
+      server_allowed_networks = _normalise_allowed_networks(
+        web_server.get('allowed_networks', default_settings['server_allowed_networks']))
+    except ValueError as error:
+      raise ValueError(f'Invalid Web Server allowed_networks: {error}') from error
     if (isinstance(cache_minutes, bool) or not isinstance(cache_minutes, int)
         or not 1 <= cache_minutes <= PLOT_CACHE_MINUTES_MAX
         or not isinstance(auto_regenerate, bool)
@@ -2038,17 +2075,40 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       **backup_settings,
       'server_host': server_host,
       'server_port': server_port,
+      'server_allowed_networks': server_allowed_networks,
     }
 
-  plot_settings = load_plot_settings()
+  try:
+    plot_settings = load_plot_settings()
+  except BaseException:
+    plot_tempdir.cleanup()
+    raise
   app.config['server_host'] = plot_settings['server_host']
   app.config['server_port'] = plot_settings['server_port']
+  app.config['server_allowed_networks'] = list(plot_settings['server_allowed_networks'])
   default_store = DoseStore(default_config_path, output_path, plot_settings)
   settings_lock = Lock()
 
   def get_plot_settings() -> Dict[str, Any]:
     with settings_lock:
       return dict(plot_settings)
+
+  @app.hook('before_request')
+  def restrict_request_origin() -> None:
+    allowed_networks = get_plot_settings()['server_allowed_networks']
+    if not allowed_networks:
+      return
+    try:
+      client_address = ipaddress.ip_address(request.environ.get('REMOTE_ADDR', ''))
+    except ValueError:
+      abort(403, 'Access denied by the Web Server IP/network restrictions')
+    if isinstance(client_address, ipaddress.IPv6Address) and client_address.ipv4_mapped:
+      client_address = client_address.ipv4_mapped
+    for allowed_network in allowed_networks:
+      network = ipaddress.ip_network(allowed_network, strict=False)
+      if client_address.version == network.version and client_address in network:
+        return
+    abort(403, 'Access denied by the Web Server IP/network restrictions')
 
   def save_plot_settings(settings: Dict[str, Any]) -> None:
     temporary_path = None
@@ -2070,6 +2130,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           'Web Server': {
             'host': settings['server_host'],
             'port': settings['server_port'],
+            'allowed_networks': settings['server_allowed_networks'],
           },
         }
         yaml.safe_dump(persisted_settings, settings_file, sort_keys=False, allow_unicode=True)
@@ -2083,6 +2144,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       plot_settings.update(settings)
     app.config['server_host'] = settings['server_host']
     app.config['server_port'] = settings['server_port']
+    app.config['server_allowed_networks'] = list(settings['server_allowed_networks'])
 
   plot_cache = {}
   plot_cache_lock = Lock()
@@ -2384,6 +2446,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                           backup_values: Optional[Dict[str, str]] = None,
                           server_host: Optional[str] = None,
                           server_port: Optional[str] = None,
+                          allowed_networks: Optional[str] = None,
                           selected_tab: Optional[str] = None) -> str:
     if cache_minutes is None:
       cache_minutes = str(settings['cache_minutes'])
@@ -2397,6 +2460,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       server_host = settings['server_host']
     if server_port is None:
       server_port = str(settings['server_port'])
+    if allowed_networks is None:
+      allowed_networks = '\n'.join(settings['server_allowed_networks'])
     tab_names = ('Caching', 'Backups', 'Web Server')
     if selected_tab not in tab_names:
       selected_tab = tab_names[0]
@@ -2460,8 +2525,11 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         <div class="options-fields">
           <label>Bind address<input name="server_host" value="{escape(server_host, quote=True)}" required></label>
           <label>Port<input type="number" name="server_port" min="1" max="65535" step="1" value="{escape(server_port, quote=True)}" required></label>
+          <label>Allowed IP addresses/networks (one per line)
+            <textarea name="allowed_networks" rows="4" spellcheck="false">{escape(allowed_networks)}</textarea>
+          </label>
         </div>
-        <p class="options-description">These settings apply the next time the app starts. Command-line <code>--host</code> and <code>--port</code> values override them. Binding beyond localhost exposes the editor to other machines on the network.</p>
+        <p class="options-description">Each line may be an IPv4/IPv6 address or CIDR network, such as <code>10.1.5.0/24</code>. Leave the list blank to accept connections from any address. Restrictions use the peer IP address seen by the app; requests through a reverse proxy appear to come from that proxy. Allowlist changes take effect immediately; bind address and port changes apply the next time the app starts. Command-line <code>--host</code> and <code>--port</code> values override the saved values. Binding beyond localhost exposes the editor to other machines on the network.</p>
       </div>
     </section>
     <div class="form-actions"><button type="submit">Save options</button></div>
@@ -2523,6 +2591,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     chart_size = request.forms.get('chart_size', str(current_settings['chart_size'])).strip()
     server_host = request.forms.get('server_host', current_settings['server_host']).strip()
     server_port = request.forms.get('server_port', str(current_settings['server_port'])).strip()
+    allowed_networks_text = request.forms.get('allowed_networks', '')
     selected_tab = request.forms.get('options_tab')
     backup_values = {
       name: request.forms.get(name, str(current_settings[name])).strip()
@@ -2543,6 +2612,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       port_value = int(server_port)
       if not 1 <= port_value <= 65535:
         raise ValueError('Web server port must be between 1 and 65535')
+      allowed_networks = _normalise_allowed_networks(allowed_networks_text)
       backup_settings = {}
       for name, label, minimum in BACKUP_RETENTION_FIELDS:
         value = backup_values[name]
@@ -2559,6 +2629,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         **backup_settings,
         'server_host': server_host,
         'server_port': port_value,
+        'server_allowed_networks': allowed_networks,
       }
       save_plot_settings(settings)
     except ValueError as error:
@@ -2570,6 +2641,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  backup_values=backup_values,
                                  server_host=server_host,
                                  server_port=server_port,
+                                 allowed_networks=allowed_networks_text,
                                  selected_tab=selected_tab)
     except OSError as error:
       response.status = 500
@@ -2581,6 +2653,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  backup_values=backup_values,
                                  server_host=server_host,
                                  server_port=server_port,
+                                 allowed_networks=allowed_networks_text,
                                  selected_tab=selected_tab)
     redirect_tab = (selected_tab if selected_tab in ('Caching', 'Backups', 'Web Server')
                     else 'Caching')

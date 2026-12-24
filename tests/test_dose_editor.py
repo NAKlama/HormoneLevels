@@ -52,7 +52,7 @@ doses:
       thread.join(timeout=60)
       self.assertFalse(thread.is_alive())
 
-  def request(self, path='/', method='GET', form=None):
+  def request(self, path='/', method='GET', form=None, remote_addr='127.0.0.1'):
     parsed = urlsplit(path)
     body = urlencode(form or {}, doseq=True).encode('utf-8')
     environ = {}
@@ -63,6 +63,7 @@ doses:
       'QUERY_STRING': parsed.query,
       'CONTENT_LENGTH': str(len(body)),
       'CONTENT_TYPE': 'application/x-www-form-urlencoded',
+      'REMOTE_ADDR': remote_addr,
       'wsgi.input': BytesIO(body),
       'wsgi.errors': StringIO(),
     })
@@ -598,7 +599,7 @@ doses:
     self.assertEqual(call_titles, ['Evening', 'Morning'])
 
   def test_options_change_and_persist_cache_settings(self):
-    page = self.request('/options')
+    page = self.request('/options', remote_addr='203.0.113.8')
 
     self.assertEqual(page['status'], 200)
     self.assertIn('href="/options?config=config.yaml" aria-current="page"', page['body'])
@@ -620,6 +621,7 @@ doses:
     self.assertIn('name="monthly_backup_months" min="0"', page['body'])
     self.assertIn('name="server_host"', page['body'])
     self.assertIn('name="server_port" min="1" max="65535"', page['body'])
+    self.assertIn('name="allowed_networks" rows="4"', page['body'])
     backups_tab = self.request('/options?tab=Backups')
     self.assertIn('id="options-tab-1" role="tab" aria-selected="true"', backups_tab['body'])
     self.assertIn('id="options-panel-1" role="tabpanel" aria-labelledby="options-tab-1"',
@@ -637,6 +639,7 @@ doses:
       'monthly_backup_months': '12',
       'server_host': '0.0.0.0',
       'server_port': '9999',
+      'allowed_networks': '10.1.5.0/24\n127.0.0.1\n2001:db8::1',
     })
 
     self.assertEqual(saved['status'], 303)
@@ -646,7 +649,9 @@ doses:
                      {'Caching': {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150},
                       'Backups': {'backup_copies': 3, 'daily_backup_days': 7,
                                   'weekly_backup_weeks': 4, 'monthly_backup_months': 12},
-                      'Web Server': {'host': '0.0.0.0', 'port': 9999}})
+                      'Web Server': {'host': '0.0.0.0', 'port': 9999,
+                                     'allowed_networks': ['10.1.5.0/24', '127.0.0.1',
+                                                          '2001:db8::1']}})
     self.set_app(create_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
@@ -655,8 +660,12 @@ doses:
     self.assertIn('name="server_host" value="0.0.0.0"', persisted['body'])
     self.assertIn('name="server_port" min="1" max="65535" step="1" value="9999"',
                   persisted['body'])
+    self.assertIn('name="allowed_networks" rows="4" spellcheck="false">10.1.5.0/24\n127.0.0.1\n2001:db8::1</textarea>',
+                  persisted['body'])
     self.assertEqual(self.app.config['server_host'], '0.0.0.0')
     self.assertEqual(self.app.config['server_port'], 9999)
+    self.assertEqual(self.app.config['server_allowed_networks'],
+                     ['10.1.5.0/24', '127.0.0.1', '2001:db8::1'])
 
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
@@ -678,7 +687,8 @@ doses:
     self.assertEqual(set(settings), {'Caching', 'Backups', 'Web Server'})
     self.assertEqual(settings['Caching']['chart_size'], 200)
     self.assertEqual(settings['Backups']['backup_copies'], 5)
-    self.assertEqual(settings['Web Server'], {'host': '127.0.0.1', 'port': 8888})
+    self.assertEqual(settings['Web Server'], {'host': '127.0.0.1', 'port': 8888,
+                                              'allowed_networks': []})
 
   def test_existing_json_options_are_loaded_and_saved_as_yaml(self):
     legacy_settings_path = self.directory / '.hormone_levels_webgui.json'
@@ -709,7 +719,8 @@ doses:
                      {'Caching': {'cache_minutes': 5, 'auto_regenerate': False, 'chart_size': 125},
                       'Backups': {'backup_copies': 10, 'daily_backup_days': 7,
                                   'weekly_backup_weeks': 4, 'monthly_backup_months': 12},
-                      'Web Server': {'host': '127.0.0.1', 'port': 8888}})
+                      'Web Server': {'host': '127.0.0.1', 'port': 8888,
+                                     'allowed_networks': []}})
 
   def test_nested_options_load_and_configure_web_server(self):
     settings_path = self.directory / 'webGUI.yaml'
@@ -725,18 +736,23 @@ Backups:
 Web Server:
   host: 192.0.2.10
   port: 8765
+  allowed_networks:
+    - 10.1.5.0/24
 ''', encoding='utf-8')
     self.set_app(create_app(self.config_path, self.output_path))
 
-    page = self.request('/options?tab=Web%20Server')
+    page = self.request('/options?tab=Web%20Server', remote_addr='10.1.5.42')
 
     self.assertEqual(page['status'], 200)
     self.assertIn('value="8" required', page['body'])
     self.assertIn('name="server_host" value="192.0.2.10"', page['body'])
     self.assertIn('name="server_port" min="1" max="65535" step="1" value="8765"',
                   page['body'])
+    self.assertIn('name="allowed_networks" rows="4" spellcheck="false">10.1.5.0/24</textarea>',
+                  page['body'])
     self.assertEqual(self.app.config['server_host'], '192.0.2.10')
     self.assertEqual(self.app.config['server_port'], 8765)
+    self.assertEqual(self.app.config['server_allowed_networks'], ['10.1.5.0/24'])
 
   def test_invalid_web_server_settings_are_rejected(self):
     form = {
@@ -764,6 +780,48 @@ Web Server:
     self.assertEqual(page['status'], 400)
     self.assertIn('Web server port must be between 1 and 65535', page['body'])
     self.assertFalse((self.directory / 'webGUI.yaml').exists())
+
+    form.update({'server_host': '127.0.0.1', 'server_port': '8888',
+                 'allowed_networks': '10.1.5.0/33'})
+    page = self.request('/options', 'POST', form)
+
+    self.assertEqual(page['status'], 400)
+    self.assertIn('Invalid allowed IP address or network: 10.1.5.0/33', page['body'])
+    self.assertFalse((self.directory / 'webGUI.yaml').exists())
+
+  def test_web_server_allowed_networks_filter_request_peers(self):
+    settings_path = self.directory / 'webGUI.yaml'
+    settings_path.write_text('''Caching: {cache_minutes: 5, auto_regenerate: true, chart_size: 100}
+Backups: {backup_copies: 10, daily_backup_days: 7, weekly_backup_weeks: 4, monthly_backup_months: 12}
+Web Server:
+  host: 0.0.0.0
+  port: 8888
+  allowed_networks: [10.1.5.0/24, 2001:db8::1]
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    inside_network = self.request('/options', remote_addr='10.1.5.42')
+    outside_network = self.request('/options', remote_addr='10.1.6.42')
+    allowed_ipv6 = self.request('/options', remote_addr='2001:db8::1')
+    denied_ipv6 = self.request('/options', remote_addr='2001:db8::2')
+    mapped_ipv4 = self.request('/options', remote_addr='::ffff:10.1.5.42')
+
+    self.assertEqual(inside_network['status'], 200)
+    self.assertEqual(outside_network['status'], 403)
+    self.assertEqual(allowed_ipv6['status'], 200)
+    self.assertEqual(denied_ipv6['status'], 403)
+    self.assertEqual(mapped_ipv4['status'], 200)
+
+  def test_invalid_persisted_allowed_network_fails_closed(self):
+    (self.directory / 'webGUI.yaml').write_text(
+      'Web Server:\n  allowed_networks: [not-an-ip]\n', encoding='utf-8')
+
+    with self.assertRaisesRegex(ValueError, 'Invalid Web Server allowed_networks'):
+      create_app(self.config_path, self.output_path)
+
+    (self.directory / 'webGUI.yaml').write_text('Web Server: null\n', encoding='utf-8')
+    with self.assertRaisesRegex(ValueError, 'Web Server settings must be a mapping'):
+      create_app(self.config_path, self.output_path)
 
   def test_main_uses_saved_web_server_settings_and_cli_overrides(self):
     (self.directory / 'webGUI.yaml').write_text('''Caching: {cache_minutes: 5, auto_regenerate: true, chart_size: 100}
