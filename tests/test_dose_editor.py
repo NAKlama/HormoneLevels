@@ -1333,6 +1333,130 @@ model:
     self.assertIn('<option value="other.yaml" selected>', archived_page['body'])
     self.assertEqual(self.request('/doses')['status'], 200)
 
+  def test_configuration_archive_and_restore_moves_configured_dose_file(self):
+    other_path = self.directory / 'other.yaml'
+    other_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.config_path.write_text(f'''drugs:
+  hc:
+    name: Hydrocortisone
+    factor: 1
+model:
+  start_date: 2026-12-01
+doses:
+  file: "{self.output_path}"
+''', encoding='utf-8')
+    dose_contents = 'hc:\n  - {date: 2026-12-21, time: "08:00", dose: 5}\n'
+    self.output_path.write_text(dose_contents, encoding='utf-8')
+    self.set_app(self.make_app(self.config_path, self.output_path))
+
+    archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+
+    self.assertEqual(archived['status'], 303)
+    archive_directory = self.directory / 'archive'
+    archived_config = archive_directory / 'config.yaml'
+    archived_doses = archive_directory / 'doses.yaml'
+    self.assertTrue(archived_config.is_file())
+    self.assertTrue(archived_doses.is_file())
+    self.assertFalse(self.config_path.exists())
+    self.assertFalse(self.output_path.exists())
+
+    restored = self.request('/configuration/restore', 'POST', {
+      'config': 'other.yaml',
+      'filename': 'config.yaml',
+    })
+
+    self.assertEqual(restored['status'], 303)
+    self.assertTrue(self.config_path.is_file())
+    self.assertEqual(self.output_path.read_text(encoding='utf-8'), dose_contents)
+    self.assertFalse(archived_config.exists())
+    self.assertFalse(archived_doses.exists())
+    self.assertEqual(len(YAMLparser(self.config_path).doses['hc']), 1)
+
+  def test_configuration_archive_and_restore_moves_implicit_dose_file(self):
+    other_path = self.directory / 'other.yaml'
+    other_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.config_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    implicit_doses = self.directory / 'config.doses.yaml'
+    implicit_doses.write_text('hc:\n  - {date: 2026-12-21, time: "08:00", dose: 5}\n',
+                              encoding='utf-8')
+    self.set_app(self.make_app(self.config_path, self.output_path))
+
+    archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+
+    self.assertEqual(archived['status'], 303)
+    archived_doses = self.directory / 'archive' / implicit_doses.name
+    self.assertTrue(archived_doses.is_file())
+    self.assertFalse(implicit_doses.exists())
+
+    restored = self.request('/configuration/restore', 'POST', {
+      'config': 'other.yaml',
+      'filename': 'config.yaml',
+    })
+
+    self.assertEqual(restored['status'], 303)
+    self.assertEqual(implicit_doses.read_text(encoding='utf-8'),
+                     'hc:\n  - {date: 2026-12-21, time: "08:00", dose: 5}\n')
+    self.assertFalse(archived_doses.exists())
+
+  def test_configuration_archive_and_restore_preserve_doses_on_file_collisions(self):
+    other_path = self.directory / 'other.yaml'
+    other_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.config_path.write_text(f'''drugs:
+  hc:
+    name: Hydrocortisone
+    factor: 1
+model:
+  start_date: 2026-12-01
+doses:
+  file: "{self.output_path}"
+''', encoding='utf-8')
+    dose_contents = 'hc:\n  - {date: 2026-12-21, time: "08:00", dose: 5}\n'
+    self.output_path.write_text(dose_contents, encoding='utf-8')
+    archive_directory = self.directory / 'archive'
+    archive_directory.mkdir()
+    archived_doses = archive_directory / self.output_path.name
+    archived_doses.write_text('existing archived doses', encoding='utf-8')
+    self.set_app(self.make_app(self.config_path, self.output_path))
+
+    archive_collision = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+
+    self.assertEqual(archive_collision['status'], 400)
+    self.assertTrue(self.config_path.is_file())
+    self.assertEqual(self.output_path.read_text(encoding='utf-8'), dose_contents)
+    self.assertEqual(archived_doses.read_text(encoding='utf-8'), 'existing archived doses')
+
+    archived_doses.unlink()
+    archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+    self.assertEqual(archived['status'], 303)
+    self.output_path.write_text('current doses', encoding='utf-8')
+
+    restore_collision = self.request('/configuration/restore', 'POST', {
+      'config': 'other.yaml',
+      'filename': 'config.yaml',
+    })
+
+    self.assertEqual(restore_collision['status'], 400)
+    self.assertFalse(self.config_path.exists())
+    self.assertTrue((archive_directory / 'config.yaml').is_file())
+    self.assertEqual(archived_doses.read_text(encoding='utf-8'), dose_contents)
+    self.assertEqual(self.output_path.read_text(encoding='utf-8'), 'current doses')
+
   def test_configuration_archive_rejects_last_active_file(self):
     archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
 

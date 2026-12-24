@@ -165,6 +165,15 @@ def _dose_storage_path(config_path: Path, config: Dict[str, Any]) -> Optional[Pa
   return None
 
 
+def _dose_restore_path(config_path: Path, config: Dict[str, Any]) -> Optional[Path]:
+  configured_file = _configured_dose_file(config_path, config)
+  if configured_file is not None:
+    return configured_file
+  if 'doses' not in config and 'dose' not in config:
+    return config_path.with_name(f'{config_path.stem}.doses.yaml')
+  return None
+
+
 def _sibling_dose_path(config_path: Path, file_name: str) -> Path:
   file_name = file_name.strip()
   if (not file_name or file_name in ('.', '..') or '/' in file_name or '\\' in file_name
@@ -3063,11 +3072,15 @@ def create_app(config_path: Path, output_path: Optional[Path] = None,
     nonlocal default_config, default_store
     selected_config = request.forms.get('config') or default_config
     config_path = config_files.get(selected_config)
+    dose_path = None
+    dose_archive_path = None
     try:
       if config_path is None:
         raise ValueError('Choose a configuration file from the configured list')
       if len(config_files) <= 1:
         raise ValueError('At least one active configuration must remain')
+      config_data = _read_yaml(config_path)
+      dose_path = _dose_storage_path(config_path, config_data)
       archive_directory = config_directory / 'archive'
       if archive_directory.is_symlink():
         raise ValueError('The archive path must be a directory, not a symbolic link')
@@ -3075,7 +3088,29 @@ def create_app(config_path: Path, output_path: Optional[Path] = None,
       archived_path = archive_directory / config_path.name
       if archived_path.exists() or archived_path.is_symlink():
         raise ValueError(f'An archived file named {config_path.name} already exists')
-      config_path.replace(archived_path)
+      if dose_path is not None and dose_path.exists():
+        if not dose_path.is_file():
+          raise ValueError('The configured dose file must be a regular file')
+        dose_archive_path = archive_directory / dose_path.name
+        if dose_archive_path.is_symlink():
+          raise ValueError(f'An archived dose file named {dose_path.name} already exists')
+        if dose_archive_path == archived_path:
+          raise ValueError('The dose file cannot have the same name as its configuration')
+        if dose_archive_path != dose_path and dose_archive_path.exists():
+          raise ValueError(f'An archived dose file named {dose_path.name} already exists')
+        if dose_archive_path == dose_path:
+          dose_archive_path = None
+
+      moved_dose = False
+      try:
+        if dose_archive_path is not None:
+          dose_path.replace(dose_archive_path)
+          moved_dose = True
+        config_path.replace(archived_path)
+      except BaseException:
+        if moved_dose:
+          dose_archive_path.replace(dose_path)
+        raise
     except OSError as error:
       response.status = 500
       return render_configuration_file_error(selected_config, error)
@@ -3117,7 +3152,28 @@ def create_app(config_path: Path, output_path: Optional[Path] = None,
       if (not isinstance(archived_data, dict) or not isinstance(archived_data.get('drugs'), dict)
           or not archived_data['drugs']):
         raise ValueError('The archived file is not a valid configuration')
-      archived_path.replace(target_path)
+      dose_target_path = _dose_restore_path(target_path, archived_data)
+      dose_archive_path = (archive_directory / dose_target_path.name
+                           if dose_target_path is not None else None)
+      restore_dose = False
+      if dose_archive_path is not None and (dose_archive_path.exists() or dose_archive_path.is_symlink()):
+        if dose_archive_path.is_symlink() or not dose_archive_path.is_file():
+          raise ValueError('The archived dose file is not a regular file')
+        if dose_archive_path != dose_target_path:
+          if dose_target_path.exists() or dose_target_path.is_symlink():
+            raise ValueError(f'A dose file named {dose_target_path.name} already exists at its original path')
+          restore_dose = True
+
+      moved_dose = False
+      try:
+        if restore_dose:
+          dose_archive_path.replace(dose_target_path)
+          moved_dose = True
+        archived_path.replace(target_path)
+      except BaseException:
+        if moved_dose:
+          dose_target_path.replace(dose_archive_path)
+        raise
     except OSError as error:
       response.status = 500
       return render_configuration_file_error(selected_config, error)
