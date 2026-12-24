@@ -655,6 +655,11 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .configuration-tabs {{ border-bottom: 1px solid #8794a2; display: flex; gap: .35rem; margin-top: 1rem; overflow-x: auto; }}
     .configuration-tabs button {{ border-radius: 4px 4px 0 0; white-space: nowrap; }}
     .configuration-tabs button[aria-selected="true"] {{ background: #dce8f1; color: #17324d; font-weight: 700; }}
+    .options-form {{ display: grid; gap: 1rem; }}
+    .options-fields {{ display: grid; gap: 1rem; grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    .options-panel {{ background: #f2f5f8; border-radius: 8px; padding: 1rem; }}
+    .options-panel h2 {{ margin-top: 0; }}
+    .options-description {{ margin-bottom: 0; }}
     .section-editor {{ display: grid; gap: .75rem; }}
     .section-editor textarea {{ box-sizing: border-box; font: 14px ui-monospace, monospace; min-height: 10rem; padding: .75rem; resize: vertical; width: 100%; }}
     .drug-entries {{ display: grid; gap: .75rem; }}
@@ -695,6 +700,7 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
       aside {{ border-bottom: 1px solid #d5dbe1; border-right: 0; }}
       main {{ padding: 1rem; }}
       form.editor, .repeat-fields {{ grid-template-columns: 1fr; }}
+      .options-fields {{ grid-template-columns: 1fr; }}
       .drug-entry {{ grid-template-columns: 1fr; }}
       .model-fields, .model-event, .graph-fields, .graph-entry, .graph-entry .graph-range-fields {{ grid-template-columns: 1fr; }}
       .chart-gallery {{ grid-template-columns: 1fr; }}
@@ -1979,6 +1985,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     'auto_regenerate': True,
     'chart_size': 100,
     **BACKUP_RETENTION_DEFAULTS,
+    'server_host': '127.0.0.1',
+    'server_port': 8888,
   }
 
   def load_plot_settings() -> Dict[str, Any]:
@@ -1991,18 +1999,33 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return dict(default_settings)
     if not isinstance(settings, dict):
       return dict(default_settings)
-    cache_minutes = settings.get('cache_minutes')
-    auto_regenerate = settings.get('auto_regenerate')
-    chart_size = settings.get('chart_size', default_settings['chart_size'])
+    caching = settings.get('Caching')
+    if not isinstance(caching, dict):
+      caching = settings
+    backup_group = settings.get('Backups')
+    if not isinstance(backup_group, dict):
+      backup_group = settings
+    web_server = settings.get('Web Server')
+    if not isinstance(web_server, dict):
+      web_server = settings
+    cache_minutes = caching.get('cache_minutes')
+    auto_regenerate = caching.get('auto_regenerate')
+    chart_size = caching.get('chart_size', default_settings['chart_size'])
     backup_settings = {
-      name: settings.get(name, default_settings[name])
+      name: backup_group.get(name, default_settings[name])
       for name, _, _ in BACKUP_RETENTION_FIELDS
     }
+    server_host = web_server.get('host', default_settings['server_host'])
+    server_port = web_server.get('port', default_settings['server_port'])
     if (isinstance(cache_minutes, bool) or not isinstance(cache_minutes, int)
         or not 1 <= cache_minutes <= PLOT_CACHE_MINUTES_MAX
         or not isinstance(auto_regenerate, bool)
         or isinstance(chart_size, bool) or not isinstance(chart_size, int)
         or chart_size not in CHART_SIZE_OPTIONS
+        or not isinstance(server_host, str) or not server_host.strip()
+        or any(character.isspace() for character in server_host)
+        or isinstance(server_port, bool) or not isinstance(server_port, int)
+        or not 1 <= server_port <= 65535
         or any(isinstance(backup_settings[name], bool)
              or not isinstance(backup_settings[name], int)
              or not minimum <= backup_settings[name] <= BACKUP_RETENTION_MAX
@@ -2013,9 +2036,13 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       'auto_regenerate': auto_regenerate,
       'chart_size': chart_size,
       **backup_settings,
+      'server_host': server_host,
+      'server_port': server_port,
     }
 
   plot_settings = load_plot_settings()
+  app.config['server_host'] = plot_settings['server_host']
+  app.config['server_port'] = plot_settings['server_port']
   default_store = DoseStore(default_config_path, output_path, plot_settings)
   settings_lock = Lock()
 
@@ -2030,7 +2057,22 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                        prefix='.hormone-levels-options-', suffix='.tmp',
                                        delete=False) as settings_file:
         temporary_path = Path(settings_file.name)
-        yaml.safe_dump(settings, settings_file, sort_keys=False, allow_unicode=True)
+        persisted_settings = {
+          'Caching': {
+            'cache_minutes': settings['cache_minutes'],
+            'auto_regenerate': settings['auto_regenerate'],
+            'chart_size': settings['chart_size'],
+          },
+          'Backups': {
+            name: settings[name]
+            for name, _, _ in BACKUP_RETENTION_FIELDS
+          },
+          'Web Server': {
+            'host': settings['server_host'],
+            'port': settings['server_port'],
+          },
+        }
+        yaml.safe_dump(persisted_settings, settings_file, sort_keys=False, allow_unicode=True)
       temporary_path.replace(settings_path)
     except OSError:
       if temporary_path is not None:
@@ -2039,6 +2081,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     with settings_lock:
       plot_settings.clear()
       plot_settings.update(settings)
+    app.config['server_host'] = settings['server_host']
+    app.config['server_port'] = settings['server_port']
 
   plot_cache = {}
   plot_cache_lock = Lock()
@@ -2337,7 +2381,10 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                           cache_minutes: Optional[str] = None,
                           auto_regenerate: Optional[bool] = None,
                           chart_size: Optional[str] = None,
-                          backup_values: Optional[Dict[str, str]] = None) -> str:
+                          backup_values: Optional[Dict[str, str]] = None,
+                          server_host: Optional[str] = None,
+                          server_port: Optional[str] = None,
+                          selected_tab: Optional[str] = None) -> str:
     if cache_minutes is None:
       cache_minutes = str(settings['cache_minutes'])
     if auto_regenerate is None:
@@ -2346,6 +2393,13 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       chart_size = str(settings['chart_size'])
     if backup_values is None:
       backup_values = {name: str(settings[name]) for name, _, _ in BACKUP_RETENTION_FIELDS}
+    if server_host is None:
+      server_host = settings['server_host']
+    if server_port is None:
+      server_port = str(settings['server_port'])
+    tab_names = ('Caching', 'Backups', 'Web Server')
+    if selected_tab not in tab_names:
+      selected_tab = tab_names[0]
     message = ''
     if error:
       message = f'<p class="error" role="alert">{escape(error)}</p>'
@@ -2356,29 +2410,94 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       f'<option value="{size}"{" selected" if str(size) == chart_size else ""}>{size}%</option>'
       for size in CHART_SIZE_OPTIONS
     )
-    content = f'''<h1>Options</h1>
-  {message}
-  <form class="editor" action="/options" method="post">
-    <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
-    <label class="drug-field">Cached picture lifetime (minutes)
-      <input type="number" name="cache_minutes" min="1" max="{PLOT_CACHE_MINUTES_MAX}"
-             step="1" value="{escape(cache_minutes, quote=True)}" required>
-    </label>
-    <label class="chart-size-field">Selected chart width
-      <select name="chart_size">{chart_size_options}</select>
-    </label>
-    {''.join(
+    tabs = []
+    for index, name in enumerate(tab_names):
+      selected = name == selected_tab
+      selected_attr = 'true' if selected else 'false'
+      tabs.append(
+        f'<button type="button" id="options-tab-{index}" role="tab" '
+        f'aria-selected="{selected_attr}" aria-controls="options-panel-{index}" '
+        f'tabindex="{"0" if selected else "-1"}">{escape(name)}</button>'
+      )
+    backup_fields = ''.join(
       f'<label>{label}<input type="number" name="{name}" min="{minimum}" '
       f'max="{BACKUP_RETENTION_MAX}" step="1" value="{escape(backup_values[name], quote=True)}" required></label>'
       for name, label, minimum in BACKUP_RETENTION_FIELDS
-    )}
-    <div class="repeat-option"><label class="checkbox-label">
-      <input type="checkbox" name="auto_regenerate" value="on"{checked}>
-      Automatically regenerate and reload pictures when they expire
-    </label></div>
+    )
+    content = f'''<h1>Options</h1>
+  {message}
+  <form class="options-form" action="/options" method="post">
+    <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+    <input type="hidden" name="options_tab" value="{escape(selected_tab, quote=True)}">
+    <div class="configuration-tabs" role="tablist" aria-label="Options sections">{''.join(tabs)}</div>
+    <section id="options-panel-0" role="tabpanel" aria-labelledby="options-tab-0"{'' if selected_tab == 'Caching' else ' hidden'}>
+      <div class="options-panel">
+        <h2>Caching</h2>
+        <div class="options-fields">
+          <label>Cached picture lifetime (minutes)
+            <input type="number" name="cache_minutes" min="1" max="{PLOT_CACHE_MINUTES_MAX}"
+                   step="1" value="{escape(cache_minutes, quote=True)}" required>
+          </label>
+          <label>Selected chart width<select name="chart_size">{chart_size_options}</select></label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="auto_regenerate" value="on"{checked}>
+            Automatically regenerate and reload pictures when they expire
+          </label>
+        </div>
+        <p class="options-description">With automatic regeneration off, expired pictures stay available until you select a chart or regenerate them manually.</p>
+      </div>
+    </section>
+    <section id="options-panel-1" role="tabpanel" aria-labelledby="options-tab-1"{'' if selected_tab == 'Backups' else ' hidden'}>
+      <div class="options-panel">
+        <h2>Backups</h2>
+        <div class="options-fields">{backup_fields}</div>
+        <p class="options-description">Keep at least one recent backup; set a daily, weekly, or monthly period to 0 to disable that archive tier.</p>
+      </div>
+    </section>
+    <section id="options-panel-2" role="tabpanel" aria-labelledby="options-tab-2"{'' if selected_tab == 'Web Server' else ' hidden'}>
+      <div class="options-panel">
+        <h2>Web Server</h2>
+        <div class="options-fields">
+          <label>Bind address<input name="server_host" value="{escape(server_host, quote=True)}" required></label>
+          <label>Port<input type="number" name="server_port" min="1" max="65535" step="1" value="{escape(server_port, quote=True)}" required></label>
+        </div>
+        <p class="options-description">These settings apply the next time the app starts. Command-line <code>--host</code> and <code>--port</code> values override them. Binding beyond localhost exposes the editor to other machines on the network.</p>
+      </div>
+    </section>
     <div class="form-actions"><button type="submit">Save options</button></div>
   </form>
-  <p>With automatic regeneration off, expired pictures stay available until you select a chart or regenerate them manually. Keep at least one recent backup; set a daily, weekly, or monthly period to 0 to disable that archive tier.</p>'''
+  <script>
+    const optionTabs = Array.from(document.querySelectorAll('#options-tab-0, #options-tab-1, #options-tab-2'));
+    const optionPanels = optionTabs.map((tab) => document.getElementById(tab.getAttribute('aria-controls')));
+    const selectedOptionTab = document.querySelector('input[name="options_tab"]');
+    function activateOptionTab(index, moveFocus = false) {{
+      optionTabs.forEach((tab, tabIndex) => {{
+        const selected = tabIndex === index;
+        tab.setAttribute('aria-selected', String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        optionPanels[tabIndex].hidden = !selected;
+      }});
+      selectedOptionTab.value = optionTabs[index].textContent;
+      if (moveFocus) optionTabs[index].focus();
+    }}
+    optionTabs.forEach((tab, index) => {{
+      tab.addEventListener('click', () => activateOptionTab(index));
+      tab.addEventListener('keydown', (event) => {{
+        let nextIndex;
+        if (event.key === 'ArrowRight') nextIndex = (index + 1) % optionTabs.length;
+        else if (event.key === 'ArrowLeft') nextIndex = (index + optionTabs.length - 1) % optionTabs.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = optionTabs.length - 1;
+        else return;
+        event.preventDefault();
+        activateOptionTab(nextIndex, true);
+      }});
+    }});
+    document.querySelector('.options-form').addEventListener('invalid', (event) => {{
+      const panelIndex = optionPanels.indexOf(event.target.closest('[role="tabpanel"]'));
+      if (panelIndex >= 0) activateOptionTab(panelIndex);
+    }}, true);
+  </script>'''
     return _render_layout('options', 'Options', content, config_files, selected_config)
 
   @app.get('/options')
@@ -2388,7 +2507,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       return chosen
     selected_config, _ = chosen
     return render_options_page(selected_config, get_plot_settings(),
-                               saved=request.query.get('saved') == '1')
+                               saved=request.query.get('saved') == '1',
+                               selected_tab=request.query.get('tab'))
 
   @app.post('/options')
   def save_options():
@@ -2401,6 +2521,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     auto_regenerate = request.forms.get('auto_regenerate') == 'on'
     current_settings = get_plot_settings()
     chart_size = request.forms.get('chart_size', str(current_settings['chart_size'])).strip()
+    server_host = request.forms.get('server_host', current_settings['server_host']).strip()
+    server_port = request.forms.get('server_port', str(current_settings['server_port'])).strip()
+    selected_tab = request.forms.get('options_tab')
     backup_values = {
       name: request.forms.get(name, str(current_settings[name])).strip()
       for name, _, _ in BACKUP_RETENTION_FIELDS
@@ -2413,6 +2536,13 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         raise ValueError(f'Cache lifetime must not exceed {PLOT_CACHE_MINUTES_MAX} minutes')
       if chart_size not in {str(size) for size in CHART_SIZE_OPTIONS}:
         raise ValueError('Chart width must be one of: 50%, 75%, 100%, 125%, 150%, or 200%')
+      if not server_host or any(character.isspace() for character in server_host):
+        raise ValueError('Web server host must be a non-empty hostname or IP address')
+      if not re.fullmatch(r'\d+', server_port):
+        raise ValueError('Web server port must be a whole number between 1 and 65535')
+      port_value = int(server_port)
+      if not 1 <= port_value <= 65535:
+        raise ValueError('Web server port must be between 1 and 65535')
       backup_settings = {}
       for name, label, minimum in BACKUP_RETENTION_FIELDS:
         value = backup_values[name]
@@ -2427,6 +2557,8 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
         'auto_regenerate': auto_regenerate,
         'chart_size': int(chart_size),
         **backup_settings,
+        'server_host': server_host,
+        'server_port': port_value,
       }
       save_plot_settings(settings)
     except ValueError as error:
@@ -2435,7 +2567,10 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  cache_minutes=cache_minutes,
                                  auto_regenerate=auto_regenerate,
                                  chart_size=chart_size,
-                                 backup_values=backup_values)
+                                 backup_values=backup_values,
+                                 server_host=server_host,
+                                 server_port=server_port,
+                                 selected_tab=selected_tab)
     except OSError as error:
       response.status = 500
       return render_options_page(selected_config, get_plot_settings(),
@@ -2443,8 +2578,14 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                                  cache_minutes=cache_minutes,
                                  auto_regenerate=auto_regenerate,
                                  chart_size=chart_size,
-                                 backup_values=backup_values)
-    return redirect(f'/options?{urlencode({"config": selected_config, "saved": "1"})}', code=303)
+                                 backup_values=backup_values,
+                                 server_host=server_host,
+                                 server_port=server_port,
+                                 selected_tab=selected_tab)
+    redirect_tab = (selected_tab if selected_tab in ('Caching', 'Backups', 'Web Server')
+                    else 'Caching')
+    redirect_query = urlencode({"config": selected_config, "saved": "1", "tab": redirect_tab})
+    return redirect(f'/options?{redirect_query}', code=303)
 
   @app.get('/backups')
   def backups():
@@ -3021,11 +3162,14 @@ def main() -> None:
   parser = argparse.ArgumentParser(description="Edit dose records from a HormoneLevels YAML configuration")
   parser.add_argument('config', type=Path, help='configuration YAML file containing drugs and doses')
   parser.add_argument('--output', type=Path, help='dose YAML output file (defaults beside the config)')
-  parser.add_argument('--host', default='127.0.0.1', help='interface to bind (default: localhost only)')
-  parser.add_argument('--port', type=int, default=8888, help='port to listen on (default: 8080)')
+  parser.add_argument('--host', help='interface to bind (overrides the Web Server option)')
+  parser.add_argument('--port', type=int, help='port to listen on (overrides the Web Server option)')
   args = parser.parse_args()
   config_path = args.config.expanduser()
-  run(app=create_app(config_path, args.output), host=args.host, port=args.port, debug=False, reloader=False)
+  app = create_app(config_path, args.output)
+  host = args.host if args.host is not None else app.config['server_host']
+  port = args.port if args.port is not None else app.config['server_port']
+  run(app=app, host=host, port=port, debug=False, reloader=False)
 
 
 if __name__ == '__main__':

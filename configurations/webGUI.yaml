@@ -1,0 +1,12 @@
+Caching:
+  cache_minutes: 5
+  auto_regenerate: true
+  chart_size: 200
+Backups:
+  backup_copies: 5
+  daily_backup_days: 7
+  weekly_backup_weeks: 4
+  monthly_backup_months: 12
+Web Server:
+  host: 127.0.0.1
+  port: 8888

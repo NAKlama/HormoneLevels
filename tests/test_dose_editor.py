@@ -12,7 +12,7 @@ import yaml
 
 from parser.yaml_parser import YAMLparser
 from webGUI.dose_editor import (DoseStore, _available_drug_names, _configured_plot_titles,
-                                _generate_plots, _prune_backups, create_app)
+                                _generate_plots, _prune_backups, create_app, main)
 
 
 class DoseEditorTest(unittest.TestCase):
@@ -602,6 +602,11 @@ doses:
 
     self.assertEqual(page['status'], 200)
     self.assertIn('href="/options?config=config.yaml" aria-current="page"', page['body'])
+    self.assertIn('role="tablist" aria-label="Options sections"', page['body'])
+    self.assertIn('aria-selected="true" aria-controls="options-panel-0"', page['body'])
+    self.assertIn('>Caching</button>', page['body'])
+    self.assertIn('>Backups</button>', page['body'])
+    self.assertIn('>Web Server</button>', page['body'])
     self.assertIn('name="cache_minutes" min="1" max="1440"', page['body'])
     self.assertIn('<select name="chart_size">', page['body'])
     self.assertIn('<option value="100" selected>100%</option>', page['body'])
@@ -613,9 +618,16 @@ doses:
     self.assertIn('name="daily_backup_days" min="0"', page['body'])
     self.assertIn('name="weekly_backup_weeks" min="0"', page['body'])
     self.assertIn('name="monthly_backup_months" min="0"', page['body'])
+    self.assertIn('name="server_host"', page['body'])
+    self.assertIn('name="server_port" min="1" max="65535"', page['body'])
+    backups_tab = self.request('/options?tab=Backups')
+    self.assertIn('id="options-tab-1" role="tab" aria-selected="true"', backups_tab['body'])
+    self.assertIn('id="options-panel-1" role="tabpanel" aria-labelledby="options-tab-1"',
+                  backups_tab['body'])
 
     saved = self.request('/options', 'POST', {
       'config': 'config.yaml',
+      'options_tab': 'Caching',
       'cache_minutes': '5',
       'auto_regenerate': 'on',
       'chart_size': '150',
@@ -623,20 +635,28 @@ doses:
       'daily_backup_days': '7',
       'weekly_backup_weeks': '4',
       'monthly_backup_months': '12',
+      'server_host': '0.0.0.0',
+      'server_port': '9999',
     })
 
     self.assertEqual(saved['status'], 303)
     settings_path = self.app.config['options_path']
     self.assertEqual(settings_path.name, 'webGUI.yaml')
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
-                     {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150,
-                      'backup_copies': 3, 'daily_backup_days': 7,
-                      'weekly_backup_weeks': 4, 'monthly_backup_months': 12})
+                     {'Caching': {'cache_minutes': 5, 'auto_regenerate': True, 'chart_size': 150},
+                      'Backups': {'backup_copies': 3, 'daily_backup_days': 7,
+                                  'weekly_backup_weeks': 4, 'monthly_backup_months': 12},
+                      'Web Server': {'host': '0.0.0.0', 'port': 9999}})
     self.set_app(create_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
     self.assertIn('<option value="150" selected>150%</option>', persisted['body'])
     self.assertIn('name="auto_regenerate" value="on" checked', persisted['body'])
+    self.assertIn('name="server_host" value="0.0.0.0"', persisted['body'])
+    self.assertIn('name="server_port" min="1" max="65535" step="1" value="9999"',
+                  persisted['body'])
+    self.assertEqual(self.app.config['server_host'], '0.0.0.0')
+    self.assertEqual(self.app.config['server_port'], 9999)
 
     chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
@@ -650,6 +670,15 @@ doses:
     self.assertIn('class="selected-chart-container" style="width: 150%"><img class="selected-chart"',
                   dashboard['body'])
     self.assertIn('alt="Full View"><div class="plot-controls">', dashboard['body'])
+
+  def test_webgui_settings_file_uses_named_sections(self):
+    settings_path = Path(__file__).resolve().parents[1] / 'configurations' / 'webGUI.yaml'
+    settings = yaml.safe_load(settings_path.read_text(encoding='utf-8'))
+
+    self.assertEqual(set(settings), {'Caching', 'Backups', 'Web Server'})
+    self.assertEqual(settings['Caching']['chart_size'], 200)
+    self.assertEqual(settings['Backups']['backup_copies'], 5)
+    self.assertEqual(settings['Web Server'], {'host': '127.0.0.1', 'port': 8888})
 
   def test_existing_json_options_are_loaded_and_saved_as_yaml(self):
     legacy_settings_path = self.directory / '.hormone_levels_webgui.json'
@@ -677,9 +706,87 @@ doses:
     self.assertEqual(saved['status'], 303)
     settings_path = self.directory / 'webGUI.yaml'
     self.assertEqual(yaml.safe_load(settings_path.read_text(encoding='utf-8')),
-                     {'cache_minutes': 5, 'auto_regenerate': False, 'chart_size': 125,
-                      'backup_copies': 10, 'daily_backup_days': 7,
-                      'weekly_backup_weeks': 4, 'monthly_backup_months': 12})
+                     {'Caching': {'cache_minutes': 5, 'auto_regenerate': False, 'chart_size': 125},
+                      'Backups': {'backup_copies': 10, 'daily_backup_days': 7,
+                                  'weekly_backup_weeks': 4, 'monthly_backup_months': 12},
+                      'Web Server': {'host': '127.0.0.1', 'port': 8888}})
+
+  def test_nested_options_load_and_configure_web_server(self):
+    settings_path = self.directory / 'webGUI.yaml'
+    settings_path.write_text('''Caching:
+  cache_minutes: 8
+  auto_regenerate: false
+  chart_size: 125
+Backups:
+  backup_copies: 2
+  daily_backup_days: 5
+  weekly_backup_weeks: 3
+  monthly_backup_months: 9
+Web Server:
+  host: 192.0.2.10
+  port: 8765
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    page = self.request('/options?tab=Web%20Server')
+
+    self.assertEqual(page['status'], 200)
+    self.assertIn('value="8" required', page['body'])
+    self.assertIn('name="server_host" value="192.0.2.10"', page['body'])
+    self.assertIn('name="server_port" min="1" max="65535" step="1" value="8765"',
+                  page['body'])
+    self.assertEqual(self.app.config['server_host'], '192.0.2.10')
+    self.assertEqual(self.app.config['server_port'], 8765)
+
+  def test_invalid_web_server_settings_are_rejected(self):
+    form = {
+      'config': 'config.yaml',
+      'options_tab': 'Web Server',
+      'cache_minutes': '5',
+      'chart_size': '100',
+      'backup_copies': '10',
+      'daily_backup_days': '7',
+      'weekly_backup_weeks': '4',
+      'monthly_backup_months': '12',
+      'server_host': '   ',
+      'server_port': '65536',
+    }
+    page = self.request('/options', 'POST', form)
+
+    self.assertEqual(page['status'], 400)
+    self.assertIn('Web server host must be a non-empty hostname or IP address', page['body'])
+    self.assertIn('id="options-tab-2" role="tab" aria-selected="true"', page['body'])
+    self.assertFalse((self.directory / 'webGUI.yaml').exists())
+
+    form.update({'server_host': '127.0.0.1', 'server_port': '65536'})
+    page = self.request('/options', 'POST', form)
+
+    self.assertEqual(page['status'], 400)
+    self.assertIn('Web server port must be between 1 and 65535', page['body'])
+    self.assertFalse((self.directory / 'webGUI.yaml').exists())
+
+  def test_main_uses_saved_web_server_settings_and_cli_overrides(self):
+    (self.directory / 'webGUI.yaml').write_text('''Caching: {cache_minutes: 5, auto_regenerate: true, chart_size: 100}
+Backups: {backup_copies: 10, daily_backup_days: 7, weekly_backup_weeks: 4, monthly_backup_months: 12}
+Web Server: {host: 192.0.2.10, port: 8765}
+''', encoding='utf-8')
+
+    with patch('sys.argv', ['dose_editor.py', str(self.config_path)]), \
+        patch('webGUI.dose_editor.run') as run_server:
+      main()
+      saved_app = run_server.call_args.kwargs['app']
+      self.assertEqual(run_server.call_args.kwargs['host'], '192.0.2.10')
+      self.assertEqual(run_server.call_args.kwargs['port'], 8765)
+      saved_app.config['plot_tempdir'].cleanup()
+
+    with patch('sys.argv', ['dose_editor.py', str(self.config_path), '--host', '127.0.0.1',
+                            '--port', '9999']), \
+        patch('webGUI.dose_editor.run') as run_server:
+      main()
+      override_app = run_server.call_args.kwargs['app']
+      self.assertEqual(run_server.call_args.kwargs['host'], '127.0.0.1')
+      self.assertEqual(run_server.call_args.kwargs['port'], 9999)
+      override_app.config['plot_tempdir'].cleanup()
 
   def test_existing_options_without_backup_retention_use_defaults(self):
     settings_path = self.app.config['options_path']

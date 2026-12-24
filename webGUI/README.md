@@ -27,10 +27,14 @@ from 1 minute to 24 hours and whether the Overview automatically regenerates
 and reloads charts at expiry. Options also lets you set the selected chart width
 to 50%, 75%, 100%, 125%, 150%, or 200% of the available space. With automatic
 regeneration off, expired charts remain available until selecting a chart or
-using the refresh button. Options also controls backup retention. Settings are
-saved in `webGUI.yaml` in the configuration directory. Existing settings in the
-former `.hormone_levels_webgui.json` file are loaded as a migration fallback and
-written to `webGUI.yaml` when next saved. Saving a dose
+using the refresh button. The Options page has three tabs: `Caching`, `Backups`,
+and `Web Server`. `Web Server` controls the bind address and port for the next app
+start; command-line `--host` and `--port` arguments override the saved values.
+Binding beyond localhost makes the editor available to other machines on the
+network. Settings are saved in `webGUI.yaml` in the configuration directory,
+grouped under `Caching`, `Backups`, and `Web Server`. Existing flat settings and
+settings in the former `.hormone_levels_webgui.json` file are loaded as migration
+fallbacks and written in the grouped format when next saved. Saving a dose
 or changing its commented status clears that configuration's chart cache and
 regenerates the currently selected graph first, then regenerates the remaining
 graphs in the background.
@@ -65,9 +69,8 @@ paths relative to the project root (for example, `configurations/history.yaml`);
 run the app from the project root so graph generation resolves those paths.
 The external source file is kept after reintegration. Configurations without
 either form continue to use a `<config-name>.doses.yaml` file beside the
-configuration. Use `--output`,
-`--host`, and `--port` to override the defaults. The server binds to localhost
-unless explicitly configured otherwise.
+configuration. Use `--output`, `--host`, and `--port` to override the saved
+settings. The server binds to localhost unless explicitly configured otherwise.
 
 Before replacing an existing configuration or dose file, the app saves a hidden
 copy beside it as `.<filename>.backup-<timestamp>`. Options controls how many
