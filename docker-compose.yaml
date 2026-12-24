@@ -6,15 +6,18 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     command:
       - python
-      - webGUI/dose_editor.py
-      - ${CONFIG_FILE:-configurations/mph.yaml}
+      - -m
+      - webGUI.dose_editor
+      - ${CONFIG_FILE:-configuration-example/hormones_ev.yaml}
     environment:
       MPLCONFIGDIR: /tmp/matplotlib
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./configurations:/app/configurations
+      - configuration-example:/app/configuration-example
       - webgui-cache:/app/webGUI/cache
     restart: unless-stopped
 
 volumes:
+  configuration-example:
   webgui-cache:

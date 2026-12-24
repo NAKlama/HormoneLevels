@@ -9,3 +9,4 @@ opencode.json
 /webGUI/cache/
 /configurations/archive/
 /configurations/*.yaml
+/configuration-example/
