@@ -7,3 +7,5 @@ configurations/.*
 configurations/*backup*
 opencode.json
 /webGUI/cache/
+/configurations/archive/
+/configurations/*.yaml
