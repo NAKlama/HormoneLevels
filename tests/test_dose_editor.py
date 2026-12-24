@@ -665,7 +665,7 @@ doses:
     self.assertIn('name="weekly_backup_weeks" min="0" max="9999" step="1" value="4"', page['body'])
     self.assertIn('name="monthly_backup_months" min="0" max="9999" step="1" value="12"', page['body'])
 
-  def test_backup_retention_keeps_recent_daily_weekly_and_monthly_copies(self):
+  def test_backup_retention_keeps_recent_and_first_daily_weekly_monthly_copies(self):
     target_path = self.directory / 'retained.yaml'
     now = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
     backup_times = (
@@ -692,7 +692,30 @@ doses:
     }, now)
 
     self.assertEqual({path for path in backups if path.exists()},
-                     {backups[0], backups[2], backups[3], backups[5]})
+                     {backups[0], backups[1], backups[2], backups[3], backups[4], backups[5]})
+
+  def test_calendar_backup_does_not_count_toward_recent_backup_copies(self):
+    target_path = self.directory / 'retained.yaml'
+    now = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
+    backup_times = (
+      datetime(2026, 12, 24, 10, tzinfo=timezone.utc),
+      datetime(2026, 12, 23, 10, tzinfo=timezone.utc),
+    )
+    backups = []
+    for backup_time in backup_times:
+      stamp = backup_time.strftime('%Y%m%dT%H%M%S.%f%z')
+      backup_path = target_path.with_name(f'.{target_path.name}.backup-{stamp}')
+      backup_path.write_text('old copy', encoding='utf-8')
+      backups.append(backup_path)
+
+    _prune_backups(target_path, {
+      'backup_copies': 1,
+      'daily_backup_days': 1,
+      'weekly_backup_weeks': 0,
+      'monthly_backup_months': 0,
+    }, now)
+
+    self.assertEqual({path for path in backups if path.exists()}, set(backups))
 
   def test_backups_page_shows_file_versions_and_colored_diff(self):
     current_text = self.config_path.read_text(encoding='utf-8')

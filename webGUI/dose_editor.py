@@ -365,37 +365,40 @@ def _prune_backups(path: Path, settings: Optional[Dict[str, int]] = None,
     if timestamp is not None:
       backups.append((candidate, timestamp))
   backups.sort(key=lambda item: (item[1], item[0].name), reverse=True)
-  keep = {backup_path for backup_path, _ in backups[:max(1, retention['backup_copies'])]}
+  calendar_backups = set()
 
   retained_days = set()
-  for backup_path, timestamp in backups:
+  for backup_path, timestamp in reversed(backups):
     backup_date = timestamp.date()
     age_days = (current_date - backup_date).days
     if (0 <= age_days < retention['daily_backup_days']
         and backup_date not in retained_days):
-      keep.add(backup_path)
+      calendar_backups.add(backup_path)
       retained_days.add(backup_date)
 
   current_week = current_date - timedelta(days=current_date.weekday())
   retained_weeks = set()
-  for backup_path, timestamp in backups:
+  for backup_path, timestamp in reversed(backups):
     backup_date = timestamp.date()
     backup_week = backup_date - timedelta(days=backup_date.weekday())
     age_weeks = (current_week - backup_week).days // 7
     if 0 <= age_weeks < retention['weekly_backup_weeks'] and backup_week not in retained_weeks:
-      keep.add(backup_path)
+      calendar_backups.add(backup_path)
       retained_weeks.add(backup_week)
 
   current_month = current_date.year * 12 + current_date.month
   retained_months = set()
-  for backup_path, timestamp in backups:
+  for backup_path, timestamp in reversed(backups):
     backup_date = timestamp.date()
     backup_month = backup_date.year * 12 + backup_date.month
     age_months = current_month - backup_month
     if 0 <= age_months < retention['monthly_backup_months'] and backup_month not in retained_months:
-      keep.add(backup_path)
+      calendar_backups.add(backup_path)
       retained_months.add(backup_month)
 
+  recent_backups = [backup_path for backup_path, _ in backups
+                    if backup_path not in calendar_backups]
+  keep = calendar_backups | set(recent_backups[:max(1, retention['backup_copies'])])
   for backup_path, _ in backups:
     if backup_path not in keep:
       backup_path.unlink()
