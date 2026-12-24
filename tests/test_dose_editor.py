@@ -381,7 +381,9 @@ doses:
 
     self.assertEqual(page['status'], 200)
     self.assertIn('Dexamphetamine', page['body'])
-    self.assertIn('<option value="inline.yaml" selected>', page['body'])
+    self.assertNotIn('class="config-selector"', page['body'])
+    configuration_page = self.request('/configuration?config=inline.yaml')
+    self.assertIn('<option value="inline.yaml" selected>', configuration_page['body'])
     self.assertEqual(saved['status'], 303)
     with inline_config.open(encoding='utf-8') as config_file:
       saved_config = yaml.safe_load(config_file)
@@ -458,6 +460,7 @@ doses:
 
     self.assertEqual(page['status'], 200)
     self.assertIn('<details class="menu" open>', page['body'])
+    self.assertNotIn('class="config-selector"', page['body'])
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=1"', page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=1"', page['body'])
     self.assertLess(page['body'].index('>Dose editor</a>'),
@@ -477,6 +480,8 @@ doses:
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=2"', selected_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', configuration_page['body'])
+    self.assertIn('class="config-selector"', configuration_page['body'])
+    self.assertNotIn('class="config-selector"', doses_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', doses_page['body'])
     self.assertIn('name="chart" value="2"', doses_page['body'])
     self.assertEqual(generate_plots.call_args_list, [
@@ -805,6 +810,85 @@ model:
     self.assertIn('<option value="inline.yaml" selected>', page['body'])
     for name in _available_drug_names():
       self.assertIn(f'<option value="{name}"', page['body'])
+
+  def test_configuration_page_can_create_valid_yaml_configuration(self):
+    page = self.request('/configuration')
+    self.assertIn('name="filename"', page['body'])
+    self.assertIn('action="/configuration/create"', page['body'])
+
+    created = self.request('/configuration/create', 'POST', {
+      'config': 'config.yaml',
+      'filename': 'new-config.yaml',
+    })
+
+    self.assertEqual(created['status'], 303)
+    created_location = urlsplit(dict(created['headers'])['Location'])
+    self.assertEqual(created_location.path, '/configuration')
+    self.assertEqual(created_location.query, 'config=new-config.yaml&created=1')
+    new_path = self.directory / 'new-config.yaml'
+    self.assertTrue(new_path.is_file())
+    with new_path.open(encoding='utf-8') as config_file:
+      data = yaml.safe_load(config_file)
+    self.assertTrue(data['drugs'])
+    self.assertIn('start_date', data['model'])
+    self.assertEqual(data['graph']['plots'][0]['title'], 'Full View')
+    parser = YAMLparser(new_path)
+    self.assertTrue(parser.drugs)
+    self.assertEqual(parser.graph['plots'][0]['title'], 'Full View')
+    self.assertEqual(sum(len(doses) for doses in parser.doses.values()), 1)
+    created_page = self.request('/configuration?config=new-config.yaml&created=1')
+    self.assertIn('<option value="new-config.yaml" selected>', created_page['body'])
+    self.assertIn('Configuration file created.', created_page['body'])
+    self.assertEqual(self.request('/doses?config=new-config.yaml')['status'], 200)
+
+  def test_configuration_create_rejects_traversal_and_existing_files(self):
+    outside_path = self.directory.parent / 'outside-config.yaml'
+    invalid = self.request('/configuration/create', 'POST', {
+      'config': 'config.yaml',
+      'filename': '../outside-config.yaml',
+    })
+    self.assertEqual(invalid['status'], 400)
+    self.assertFalse(outside_path.exists())
+
+    self.config_path.write_text('original config', encoding='utf-8')
+    existing = self.request('/configuration/create', 'POST', {
+      'config': 'config.yaml',
+      'filename': 'config.yaml',
+    })
+    self.assertEqual(existing['status'], 400)
+    self.assertEqual(self.config_path.read_text(encoding='utf-8'), 'original config')
+
+  def test_configuration_can_be_archived_and_default_moves_to_active_file(self):
+    other_path = self.directory / 'other.yaml'
+    other_path.write_text('''drugs:
+  hc: {name: Hydrocortisone, factor: 1}
+model:
+  start_date: 2026-12-01
+''', encoding='utf-8')
+    self.set_app(create_app(self.config_path, self.output_path))
+
+    archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+
+    self.assertEqual(archived['status'], 303)
+    archived_location = urlsplit(dict(archived['headers'])['Location'])
+    self.assertEqual(archived_location.path, '/configuration')
+    self.assertEqual(archived_location.query, 'config=other.yaml&archived=1')
+    archive_path = self.directory / 'archive' / 'config.yaml'
+    self.assertTrue(archive_path.is_file())
+    self.assertFalse(self.config_path.exists())
+    archived_page = self.request('/configuration?config=other.yaml&archived=1')
+    self.assertIn('Configuration archived.', archived_page['body'])
+    self.assertNotIn('<option value="config.yaml"', archived_page['body'])
+    self.assertIn('<option value="other.yaml" selected>', archived_page['body'])
+    self.assertEqual(self.request('/doses')['status'], 200)
+
+  def test_configuration_archive_rejects_last_active_file(self):
+    archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
+
+    self.assertEqual(archived['status'], 400)
+    self.assertTrue(self.config_path.is_file())
+    self.assertFalse((self.directory / 'archive' / 'config.yaml').exists())
+    self.assertIn('At least one active configuration must remain', archived['body'])
 
   def test_configuration_sections_can_be_edited_and_backed_up(self):
     original_config = self.config_path.read_text(encoding='utf-8')

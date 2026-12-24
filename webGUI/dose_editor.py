@@ -365,7 +365,7 @@ def _write_new_yaml(path: Path, data: Any) -> None:
   try:
     output = path.open('x', encoding='utf-8')
   except FileExistsError as error:
-    raise ValueError(f'The dose file {path.name} already exists') from error
+    raise ValueError(f'The file {path.name} already exists') from error
   try:
     with output:
       yaml.safe_dump(data, output, sort_keys=False, allow_unicode=True)
@@ -554,12 +554,6 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     href = f'{page_paths[key]}?{query}'
     active = ' aria-current="page"' if page == key else ''
     nav_items.append(f'<a href="{escape(href, quote=True)}"{active}>{label}</a>')
-  config_options = []
-  for name in sorted(config_files, key=str.lower):
-    selected = ' selected' if name == selected_config else ''
-    config_options.append(f'<option value="{escape(name, quote=True)}"{selected}>{escape(name)}</option>')
-  action = escape(page_paths[page], quote=True)
-  select_chart = '<input type="hidden" name="select" value="1">' if page == 'home' else ''
   return f'''<!doctype html>
 <html lang="en">
 <head>
@@ -642,11 +636,6 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
   <div class="app">
     <aside>
       <details class="menu" open><summary>Pages</summary><nav>{''.join(nav_items)}</nav></details>
-      <form class="config-selector" action="{action}" method="get">
-        {select_chart}
-        <label>Configuration file<select name="config">{''.join(config_options)}</select></label>
-        <button type="submit">Load configuration</button>
-      </form>
     </aside>
     <main>{content}</main>
   </div>
@@ -1751,6 +1740,41 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
     message = f'<p class="error" role="alert">{escape(error)}</p>'
   elif saved:
     message = '<p class="success" role="status">Configuration section saved.</p>'
+  elif request.query.get('created') == '1':
+    message = '<p class="success" role="status">Configuration file created.</p>'
+  elif request.query.get('archived') == '1':
+    message = '<p class="success" role="status">Configuration archived.</p>'
+
+  config_options = ''.join(
+    f'<option value="{escape(name, quote=True)}"{" selected" if name == selected_config else ""}>'
+    f'{escape(name)}</option>'
+    for name in sorted(config_files, key=str.lower)
+  )
+  selected_chart = request.query.get('chart')
+  chart_input = (f'<input type="hidden" name="chart" value="{escape(selected_chart, quote=True)}">'
+                 if selected_chart is not None else '')
+  archive_disabled = ' disabled' if len(config_files) <= 1 else ''
+  file_controls = f'''<section class="configuration-section configuration-files">
+    <h2>Configuration files</h2>
+    <form class="config-selector" action="/configuration" method="get">
+      {chart_input}
+      <label>Configuration file<select name="config">{config_options}</select></label>
+      <button type="submit">Load configuration</button>
+    </form>
+    <form class="section-editor" action="/configuration/create" method="post">
+      <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+      <label>New configuration filename
+        <input type="text" name="filename" placeholder="new-config.yaml" required>
+      </label>
+      <button type="submit">Create configuration</button>
+    </form>
+    <form class="section-editor" action="/configuration/archive" method="post"
+          onsubmit="return confirm('Archive the selected configuration?');">
+      <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
+      <button type="submit"{archive_disabled}>Archive selected configuration</button>
+      <p>Archived files are moved to the <code>archive</code> subdirectory. At least one active configuration must remain.</p>
+    </form>
+  </section>'''
 
   sections = _configuration_sections(config_data)
   selected_index = next((index for index, (section, _, _) in enumerate(sections)
@@ -1798,7 +1822,7 @@ def _render_configuration_page(config_data: Dict[str, Any], config_files: Dict[s
   content = (
     f'<h1>Configuration</h1><p>Contents of <strong>{escape(selected_config)}</strong>. '
     'Edit and save each section independently; existing files are backed up before replacement.</p>'
-    f'{message}<h2>Configuration sections</h2>'
+    f'{message}{file_controls}<h2>Configuration sections</h2>'
     f'<div class="configuration-tabs" role="tablist" aria-label="Configuration sections">{"".join(tabs)}</div>'
     f'{"".join(panels)}'
     '''<script>
@@ -2074,6 +2098,9 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       if page == 'doses':
         return _render_page(default_store, error=str(error), config_files=config_files,
                             selected_config=default_config, default_config=default_config)
+      if page == 'configuration':
+        return _render_configuration_page(_read_yaml(config_files[default_config]), config_files,
+                                          default_config, error=str(error))
       page_title = {'home': 'Overview', 'options': 'Options'}.get(page, 'Configuration')
       content = f'<h1>{page_title}</h1><p class="error">{escape(str(error))}</p>'
       return _render_layout(page, page_title, content, config_files, default_config)
@@ -2333,6 +2360,91 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       response.status = 500
       content = f'<h1>Configuration</h1><p class="error" role="alert">{escape(str(error))}</p>'
       return _render_layout('configuration', 'Configuration', content, config_files, selected_config)
+
+  def render_configuration_file_error(selected_config: str, error: Exception) -> str:
+    config_path = config_files.get(selected_config, config_files[default_config])
+    try:
+      config_data = _read_yaml(config_path)
+    except (OSError, ValueError):
+      config_data = {}
+    return _render_configuration_page(config_data, config_files, config_path.name,
+                                      error=str(error))
+
+  @app.post('/configuration/create')
+  def create_configuration():
+    filename = request.forms.get('filename', '').strip()
+    selected_config = request.forms.get('config') or default_config
+    try:
+      if (not filename or Path(filename).name != filename or '/' in filename
+          or '\\' in filename or filename.startswith('.')
+          or Path(filename).suffix.lower() not in ('.yaml', '.yml')):
+        raise ValueError('Enter a YAML filename in the configurations directory')
+      available_names = _available_drug_names()
+      if not available_names:
+        raise ValueError('No available drugs are defined')
+      drug_name = available_names[0]
+      drug_key = re.sub(r'[^a-z0-9]+', '_', drug_name.lower()).strip('_') or 'drug'
+      new_config = {
+        'drugs': {drug_key: {'name': drug_name, 'factor': 1}},
+        'model': {
+          'start_date': date.today().isoformat(),
+          'timedelta': {'unit': 'hours', 'value': 1},
+          'days_into_future': 90,
+          'corrected_std_dev': False,
+          'events': [],
+        },
+        'doses': {
+          drug_key: [{'date': date.today().isoformat(), 'time': '00:00', 'dose': 0}],
+        },
+        'graph': {'plots': [{'title': 'Full View', 'past_days': 30, 'future_days': 14}]},
+      }
+      target_path = config_directory / filename
+      _write_new_yaml(target_path, new_config)
+      config_files[filename] = target_path.resolve()
+      config_ids[filename] = hashlib.sha256(filename.encode('utf-8')).hexdigest()[:16]
+      plot_directories[filename] = plot_root / config_ids[filename]
+      plot_generation_locks.setdefault(filename, Lock())
+    except (OSError, ValueError) as error:
+      response.status = 400 if isinstance(error, ValueError) else 500
+      return render_configuration_file_error(selected_config, error)
+    return redirect(f'/configuration?{urlencode({"config": filename, "created": "1"})}', code=303)
+
+  @app.post('/configuration/archive')
+  def archive_configuration():
+    nonlocal default_config, default_store
+    selected_config = request.forms.get('config') or default_config
+    config_path = config_files.get(selected_config)
+    try:
+      if config_path is None:
+        raise ValueError('Choose a configuration file from the configured list')
+      if len(config_files) <= 1:
+        raise ValueError('At least one active configuration must remain')
+      archive_directory = config_directory / 'archive'
+      if archive_directory.is_symlink():
+        raise ValueError('The archive path must be a directory, not a symbolic link')
+      archive_directory.mkdir(exist_ok=True)
+      archived_path = archive_directory / config_path.name
+      if archived_path.exists() or archived_path.is_symlink():
+        raise ValueError(f'An archived file named {config_path.name} already exists')
+      config_path.replace(archived_path)
+    except OSError as error:
+      response.status = 500
+      return render_configuration_file_error(selected_config, error)
+    except ValueError as error:
+      response.status = 400
+      return render_configuration_file_error(selected_config, error)
+
+    config_files.pop(selected_config)
+    config_ids.pop(selected_config, None)
+    plot_directories.pop(selected_config, None)
+    plot_generation_locks.pop(selected_config, None)
+    with plot_cache_lock:
+      plot_cache.pop(selected_config, None)
+    if selected_config == default_config:
+      default_config = sorted(config_files, key=str.lower)[0]
+      default_store = DoseStore(config_files[default_config], output_path, get_plot_settings())
+    return redirect(f'/configuration?{urlencode({"config": default_config, "archived": "1"})}',
+                    code=303)
 
   def render_dose_storage_error(config_path: Path, selected_config: str,
                                 error: Exception) -> str:
