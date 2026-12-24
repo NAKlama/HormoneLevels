@@ -1,0 +1,11 @@
+.git
+.idea
+venv
+.venv
+node_modules
+configurations
+webGUI/cache
+**/__pycache__
+*.py[cod]
+*.backup-*
+opencode.json

@@ -23,6 +23,28 @@ should be replaced before relying on its charts. Charts are generated as SVG
 files. Graph thumbnails identify each configured graph by its title, and the
 full-size graph is titled `Full View`; the selected graph is generated on demand
 by title.
+
+## Docker Compose
+
+On Linux, build and start the webGUI with:
+
+```sh
+PUID=$(id -u) PGID=$(id -g) docker compose up --build
+```
+
+Open <http://127.0.0.1:8888>. The default configuration is
+`configurations/mph.yaml`; select another file with, for example,
+`CONFIG_FILE=configurations/lisdex.yaml docker compose up --build`. The
+`configurations/` directory is mounted from the host, so configuration edits,
+doses, options, and backups persist there. Generated charts are stored in the
+`webgui-cache` Docker volume. Set `PUID` and `PGID` to the host user's IDs so
+files saved in the mounted configuration directory remain editable by that user.
+
+The Compose service uses Linux host networking so the app sees the real client
+address for its configured IP/network allowlist. This keeps the app's bind
+address, port, and allowlist settings effective; host networking is not
+available on all Docker platforms.
+
 Charts are cached for two minutes by default; Options lets you set the lifetime
 from 1 minute to 24 hours and whether the Overview automatically regenerates
 and reloads charts at expiry. Options also lets you set the selected chart width

@@ -1,0 +1,20 @@
+services:
+  webgui:
+    build:
+      context: .
+    network_mode: host
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command:
+      - python
+      - webGUI/dose_editor.py
+      - ${CONFIG_FILE:-configurations/mph.yaml}
+    environment:
+      MPLCONFIGDIR: /tmp/matplotlib
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./configurations:/app/configurations
+      - webgui-cache:/app/webGUI/cache
+    restart: unless-stopped
+
+volumes:
+  webgui-cache:
