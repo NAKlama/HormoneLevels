@@ -609,7 +609,7 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
     form_drug = f'<input type="hidden" name="drug" value="{escape(drug, quote=True)}">'
     form_index = f'<input type="hidden" name="index" value="{index}">'
     comment_value = 'false' if commented else 'true'
-    comment_label = 'Uncomment' if commented else 'Comment out'
+    comment_label = 'Reactivate' if commented else 'Deactivate'
     comment_form = (
       f'<form class="dose-action" action="/doses/comment" method="post">'
       f'{form_config}{form_drug}{form_index}'
