@@ -1,0 +1,13 @@
+.git
+.idea
+venv
+.venv
+node_modules
+configurations/*
+!configurations/webGUI.yaml
+!configurations/hormones_ev.yaml
+webGUI/cache
+**/__pycache__
+*.py[cod]
+*.backup-*
+opencode.json

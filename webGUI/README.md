@@ -23,6 +23,33 @@ should be replaced before relying on its charts. Charts are generated as SVG
 files. Graph thumbnails identify each configured graph by its title, and the
 full-size graph is titled `Full View`; the selected graph is generated on demand
 by title.
+
+## Docker Compose
+
+On Linux, build and start the webGUI with:
+
+```sh
+PUID=$(id -u) PGID=$(id -g) docker compose up --build
+```
+
+Open <http://127.0.0.1:8888>. The default configuration is the generated
+`configuration-example/hormones_ev.yaml`; `tools/create_example_config.py`
+defines its Estradiol valerate demo, including two weeks of date-relative doses,
+sample labs, and chart options. Select a host configuration with, for example,
+`CONFIG_FILE=configurations/lisdex.yaml docker compose up --build`. The
+`configurations/` directory is mounted from the host, so configuration edits,
+doses, options, and backups persist there. The generated example and its edits
+persist in the `configuration-example` Docker volume; charts are stored in the
+`webgui-cache` volume. Set `PUID` and `PGID` to the host user's IDs so files
+saved in mounted directories remain editable by that user. The image contains
+only `configurations/webGUI.yaml` from the configuration directory; the example
+configuration is generated from the Python script during the image build.
+
+The Compose service uses Linux host networking so the app sees the real client
+address for its configured IP/network allowlist. This keeps the app's bind
+address, port, and allowlist settings effective; host networking is not
+available on all Docker platforms.
+
 Charts are cached for two minutes by default; Options lets you set the lifetime
 from 1 minute to 24 hours and whether the Overview automatically regenerates
 and reloads charts at expiry. Options also lets you set the selected chart width
