@@ -493,6 +493,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     .form-actions {{ display: flex; gap: .5rem; }}
     table {{ border-collapse: collapse; width: 100%; margin-top: 1rem; }}
     th, td {{ border-bottom: 1px solid #d5dbe1; padding: .65rem; text-align: left; }}
+    .dose-table th, .dose-table td {{ padding: .3rem .45rem; }}
+    .dose-table .dose-actions button, .dose-table .dose-actions .button {{ padding: .25rem .4rem; }}
     th {{ background: #f2f5f8; }}
     .error {{ color: #9b1c1c; }} .success {{ color: #176b36; }} .empty {{ text-align: center; color: #687684; }}
     .commented-dose {{ color: #7a858f; }}
@@ -696,7 +698,7 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
     <div class="form-actions"><button type="submit">{button_label}</button>{' ' + cancel_link if cancel_link else ''}</div>
   </form>
   <h2>Recorded doses</h2>
-  <table>
+  <table class="dose-table">
     <thead><tr><th>Drug</th><th>Date</th><th>Time</th><th>Dose</th><th>Repeat</th><th>Action</th></tr></thead>
     <tbody>{''.join(rows)}</tbody>
   </table>
