@@ -5,7 +5,7 @@ WORKDIR /source
 COPY tools/create_example_config.py tools/create_example_config.py
 
 RUN python -m pip install --no-cache-dir --disable-pip-version-check PyYAML \
-    && python tools/create_example_config.py --output /configuration-example/hormones_ev.yaml
+    && python tools/create_example_config.py --output /configuration-example/example.yaml
 
 FROM python:3.12-slim
 
@@ -29,4 +29,4 @@ COPY --from=example-builder /configuration-example/ /app/configuration-example/
 
 RUN mkdir -p /app/webGUI/cache && chmod 0777 /app/webGUI/cache /app/configuration-example
 
-CMD ["sh", "-c", "exec python -m webGUI.dose_editor \"${CONFIG_FILE:-configuration-example/hormones_ev.yaml}\""]
+CMD ["sh", "-c", "exec python -m webGUI.dose_editor \"${CONFIG_FILE:-configuration-example/example.yaml}\""]

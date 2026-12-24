@@ -8,7 +8,7 @@ services:
       - python
       - -m
       - webGUI.dose_editor
-      - ${CONFIG_FILE:-configuration-example/hormones_ev.yaml}
+      - ${CONFIG_FILE:-configuration-example/example.yaml}
     environment:
       MPLCONFIGDIR: /tmp/matplotlib
       PYTHONDONTWRITEBYTECODE: "1"
