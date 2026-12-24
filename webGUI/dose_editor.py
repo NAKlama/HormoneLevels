@@ -1982,7 +1982,8 @@ def _generate_plots(config_path: Path, output_directory: Path,
   return tuple(levels.plot_files)
 
 
-def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
+def create_app(config_path: Path, output_path: Optional[Path] = None,
+               plot_cache_directory: Optional[Path] = None) -> Bottle:
   default_config_path = Path(config_path).expanduser().resolve()
   default_config = default_config_path.name
   config_directory = default_config_path.parent
@@ -2000,12 +2001,13 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     if isinstance(candidate.get('drugs'), dict) and candidate['drugs']:
       config_files[path.name] = resolved_path
   config_files.setdefault(default_config, default_config_path)
-  plot_tempdir = tempfile.TemporaryDirectory(prefix='hormone-levels-')
-  plot_root = Path(plot_tempdir.name)
+  plot_root = (Path(plot_cache_directory).expanduser().resolve()
+               if plot_cache_directory is not None else Path(__file__).resolve().parent / 'cache')
+  plot_root.mkdir(parents=True, exist_ok=True)
   config_ids = {name: hashlib.sha256(name.encode('utf-8')).hexdigest()[:16] for name in config_files}
   plot_directories = {name: plot_root / config_ids[name] for name in config_files}
   app = Bottle()
-  app.config['plot_tempdir'] = plot_tempdir
+  app.config['plot_cache_directory'] = plot_root
   settings_path = config_directory / 'webGUI.yaml'
   legacy_settings_path = config_directory / '.hormone_levels_webgui.json'
   app.config['options_path'] = settings_path
@@ -2078,11 +2080,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       'server_allowed_networks': server_allowed_networks,
     }
 
-  try:
-    plot_settings = load_plot_settings()
-  except BaseException:
-    plot_tempdir.cleanup()
-    raise
+  plot_settings = load_plot_settings()
   app.config['server_host'] = plot_settings['server_host']
   app.config['server_port'] = plot_settings['server_port']
   app.config['server_allowed_networks'] = list(plot_settings['server_allowed_networks'])
@@ -2152,6 +2150,84 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
   plot_generation_locks = {name: Lock() for name in config_files}
   app.config['plot_background_threads'] = []
 
+  def generate_plot(config_name: str, config_signature: Tuple[int, int],
+                    title: str) -> bool:
+    config_path = config_files[config_name]
+    output_directory = plot_directories[config_name]
+    output_directory.mkdir(parents=True, exist_ok=True)
+    try:
+      current_stat = config_path.stat()
+    except OSError:
+      return False
+    if (current_stat.st_mtime_ns, current_stat.st_size) != config_signature:
+      return False
+    with tempfile.TemporaryDirectory(prefix='.generating-', dir=output_directory) as staging_name:
+      staging_directory = Path(staging_name)
+      generated_files = _generate_plots(config_path, staging_directory, title)
+      try:
+        current_stat = config_path.stat()
+      except OSError:
+        return False
+      if (current_stat.st_mtime_ns, current_stat.st_size) != config_signature:
+        return False
+      generated = False
+      for generated_file in generated_files:
+        generated_file = Path(generated_file)
+        destination = output_directory / generated_file.name
+        if generated_file.resolve() == destination.resolve():
+          generated = generated or destination.is_file()
+          continue
+        if not generated_file.is_file():
+          continue
+        try:
+          generated_file.resolve().relative_to(staging_directory.resolve())
+        except ValueError:
+          continue
+        os.replace(generated_file, destination)
+        generated = True
+      return generated
+
+  def start_background_generation(config_name: str, config_signature: Tuple[int, int],
+                                  titles_to_generate: Tuple[str, ...],
+                                  plot_files: Tuple[Path, ...]) -> None:
+    with plot_cache_lock:
+      if config_name in plot_generation_active:
+        return
+      cached = plot_cache.get(config_name)
+      if cached is None or cached[1] != config_signature:
+        plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+      plot_generation_active.add(config_name)
+
+    def generate_remaining() -> None:
+      generation_succeeded = False
+      try:
+        with plot_generation_locks[config_name]:
+          generation_succeeded = True
+          for title in titles_to_generate:
+            if not generate_plot(config_name, config_signature, title):
+              generation_succeeded = False
+              break
+      except Exception:
+        generation_succeeded = False
+      finally:
+        with plot_cache_lock:
+          plot_generation_active.discard(config_name)
+          try:
+            current_stat = config_files[config_name].stat()
+            current_signature = (current_stat.st_mtime_ns, current_stat.st_size)
+          except (KeyError, OSError):
+            current_signature = None
+          if (generation_succeeded and current_signature == config_signature
+              and all(path.is_file() for path in plot_files)):
+            plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+          elif (plot_cache.get(config_name) is not None
+                and plot_cache[config_name][1] == config_signature):
+            plot_cache.pop(config_name, None)
+
+    background = Thread(target=generate_remaining, daemon=True)
+    app.config['plot_background_threads'].append(background)
+    background.start()
+
   def get_cached_plots(config_name: str, selected_title: Optional[str] = None,
                        force: bool = False,
                        refresh_expired: bool = False) -> Tuple[Path, ...]:
@@ -2194,52 +2270,43 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       if cached is not None:
         return cached
 
+    with plot_cache_lock:
+      if config_name in plot_generation_active:
+        return plot_files
+
+    generation_order = (selected_title,) + tuple(
+      title for title in titles if title != selected_title)
+    if any(path.is_file() for path in plot_files):
+      start_background_generation(config_name, config_signature, generation_order, plot_files)
+      return plot_files
+
     with generation_lock:
       if not force:
         cached = cached_plots_if_current()
         if cached is not None:
           return cached
-      _generate_plots(config_path, plot_directories[config_name], selected_title)
       with plot_cache_lock:
-        plot_cache[config_name] = (monotonic(), config_signature, plot_files)
+        if config_name in plot_generation_active:
+          return plot_files
+      if any(path.is_file() for path in plot_files):
+        start_background_generation(
+          config_name, config_signature, generation_order, plot_files)
+        return plot_files
+      if generate_plot(config_name, config_signature, selected_title):
+        with plot_cache_lock:
+          plot_cache[config_name] = (monotonic(), config_signature, plot_files)
         remaining_titles = tuple(title for title in titles if title != selected_title)
-        if remaining_titles:
-          plot_generation_active.add(config_name)
-
+      else:
+        remaining_titles = ()
       if remaining_titles:
-        def generate_remaining() -> None:
-          try:
-            with generation_lock:
-              for title in remaining_titles:
-                try:
-                  current_stat = config_path.stat()
-                except OSError:
-                  return
-                if (current_stat.st_mtime_ns, current_stat.st_size) != config_signature:
-                  return
-                _generate_plots(config_path, plot_directories[config_name], title)
-          except Exception:
-            return
-          finally:
-            with plot_cache_lock:
-              plot_generation_active.discard(config_name)
-              try:
-                current_stat = config_path.stat()
-                current_signature = (current_stat.st_mtime_ns, current_stat.st_size)
-              except OSError:
-                current_signature = None
-              if (current_signature == config_signature
-                  and all(path.is_file() for path in plot_files)):
-                plot_cache[config_name] = (monotonic(), config_signature, plot_files)
-
-        background = Thread(target=generate_remaining, daemon=True)
-        app.config['plot_background_threads'].append(background)
-        background.start()
+        start_background_generation(config_name, config_signature, remaining_titles, plot_files)
       return plot_files
 
   def invalidate_cached_plots(config_name: str) -> bool:
     with plot_cache_lock:
-      return plot_cache.pop(config_name, None) is not None
+      had_cached_plots = plot_cache.pop(config_name, None) is not None
+      persistent_plots = plot_directories[config_name].glob('plot-*.svg')
+      return had_cached_plots or any(path.is_file() for path in persistent_plots)
 
   def cached_plots_seconds_remaining(config_name: str) -> int:
     cache_seconds = get_plot_settings()['cache_minutes'] * 60
@@ -2760,32 +2827,47 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
       if plot_files:
         config_id = config_ids[selected_config]
         selected_chart = selected_index + 1
+        with plot_cache_lock:
+          refreshing = selected_config in plot_generation_active
         remaining_total_seconds = cached_plots_seconds_remaining(selected_config)
         remaining_minutes, remaining_seconds = divmod(remaining_total_seconds, 60)
         countdown = f'{remaining_minutes:02d}:{remaining_seconds:02d}'
+        stale_fallback_index = next(
+          (index for index, plot_file in enumerate(plot_files) if plot_file.is_file()), None)
+        selected_has_image = (plot_files[selected_index].is_file()
+                              or stale_fallback_index is not None)
+        selected_pending = '' if selected_has_image else ' data-pending="true"'
+        selected_alt = selected_title or 'Graph'
+        if (not plot_files[selected_index].is_file() and stale_fallback_index is not None):
+          selected_alt = (f'Stale chart from {titles[stale_fallback_index]} while '
+                          f'{selected_title} is being generated')
         thumbnail_tags = []
         image_urls = []
         for index, plot_file in enumerate(plot_files, start=1):
-          modified = plot_file.stat().st_mtime_ns if plot_file.is_file() else 0
-          image_url = f'/plots/{config_id}/{plot_file.name}?v={modified}'
+          image_source = plot_file
+          if not image_source.is_file() and stale_fallback_index is not None:
+            image_source = plot_files[stale_fallback_index]
+          modified = image_source.stat().st_mtime_ns if image_source.is_file() else 0
+          image_url = f'/plots/{config_id}/{image_source.name}?v={modified}'
           image_urls.append(image_url)
           title = titles[index - 1]
           chart_query = urlencode({'config': selected_config, 'chart': index,
                                    'select': '1', 'graph': title})
           current = ' aria-current="true"' if index - 1 == selected_index else ''
-          pending = '' if plot_file.is_file() else ' data-pending="true"'
+          pending = '' if image_source.is_file() else ' data-pending="true"'
           thumbnail_tags.append(
             f'<a class="chart-thumbnail" href="/?{escape(chart_query, quote=True)}"{current}>'
             f'<img src="{escape(image_url, quote=True)}" alt="Select graph: {escape(title, quote=True)}" '
             f'title="{escape(title, quote=True)}"{pending}></a>'
           )
         content += (
-          '<div class="chart-gallery">'
+          f'<div class="chart-gallery" data-refreshing="{str(refreshing).lower()}">'
           f'<div class="chart-thumbnails" aria-label="Chart thumbnails">{"".join(thumbnail_tags)}</div>'
           '<figure><div class="selected-chart-container" '
           f'style="width: {settings["chart_size"]}%">'
           f'<img class="selected-chart" src="{escape(image_urls[selected_index], quote=True)}" '
-          f'alt="{escape(selected_title or "Graph", quote=True)}">'
+          f'alt="{escape(selected_alt, quote=True)}"'
+          f'{selected_pending}>'
           '<div class="plot-controls">'
           f'<p>Cached pictures expire in <span id="plot-cache-countdown" '
           f'data-seconds="{remaining_total_seconds}">{countdown}</span></p>'
@@ -2802,7 +2884,10 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
           '<script>const reloadWhenExpired = '
           f'{str(settings["auto_regenerate"]).lower()};'
           '''
-            document.querySelectorAll('.chart-thumbnail img[data-pending="true"]').forEach((image) => {
+            const chartGallery = document.querySelector('.chart-gallery');
+            const chartsRefreshing = chartGallery?.dataset.refreshing === 'true';
+            if (chartsRefreshing) window.setTimeout(() => window.location.reload(), 2000);
+            document.querySelectorAll('.chart-thumbnail img[data-pending="true"], .selected-chart[data-pending="true"]').forEach((image) => {
               let retries = 0;
               const retryImage = () => {
                 if (!image.hasAttribute('data-pending') || retries >= 180) return;
@@ -2831,7 +2916,7 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
                 cacheCountdown.textContent = formatCountdown(seconds);
                 if (seconds === 0) {
                   window.clearInterval(countdownTimer);
-                  if (reloadWhenExpired) window.location.reload();
+                  if (reloadWhenExpired && !chartsRefreshing) window.location.reload();
                 }
               }, 1000);
             }

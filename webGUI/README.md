@@ -27,9 +27,12 @@ from 1 minute to 24 hours and whether the Overview automatically regenerates
 and reloads charts at expiry. Options also lets you set the selected chart width
 to 50%, 75%, 100%, 125%, 150%, or 200% of the available space. With automatic
 regeneration off, expired charts remain available until selecting a chart or
-using the refresh button. The Options page has three tabs: `Caching`, `Backups`,
-and `Web Server`. `Web Server` controls the bind address and port for the next app
-start; command-line `--host` and `--port` arguments override the saved values.
+using the refresh button. Generated SVGs are kept in `webGUI/cache/`; when a
+chart is out of date or being regenerated, its last cached image remains
+available until the replacement has been generated. The Options page has three
+tabs: `Caching`, `Backups`, and `Web Server`. `Web Server` controls the bind
+address and port for the next app start; command-line `--host` and `--port`
+arguments override the saved values.
 The allowed IP addresses/networks list takes effect immediately and can restrict
 requests by the client address seen by the app; entries may be individual
 IPv4/IPv6 addresses or CIDR networks, one per line (for example, `10.1.5.0/24`).

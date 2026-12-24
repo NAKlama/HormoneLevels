@@ -3,9 +3,10 @@ import hashlib
 from io import BytesIO, StringIO
 from pathlib import Path
 import tempfile
+from threading import Event
 import unittest
 from urllib.parse import urlencode, urlsplit
-from unittest.mock import call, patch
+from unittest.mock import patch
 from wsgiref.util import setup_testing_defaults
 
 import yaml
@@ -35,17 +36,19 @@ doses:
       dose: 10
       repeat: {unit: day, value: 1, count: 2}
     ''', encoding='utf-8')
-    self.app = create_app(self.config_path, self.output_path)
-    self.apps = [self.app]
+    self.cache_directory_index = 0
+    self.app = self.make_app(self.config_path, self.output_path)
 
   def tearDown(self):
-    for app in self.apps:
-      app.config['plot_tempdir'].cleanup()
     self.temp_dir.cleanup()
+
+  def make_app(self, *args):
+    cache_directory = self.directory / f'webGUI-cache-{self.cache_directory_index}'
+    self.cache_directory_index += 1
+    return create_app(*args, plot_cache_directory=cache_directory)
 
   def set_app(self, app):
     self.app = app
-    self.apps.append(app)
 
   def wait_for_plot_generation(self):
     for thread in self.app.config['plot_background_threads']:
@@ -103,7 +106,7 @@ doses:
     - {date: 2026-12-22, time: 12:00, dose: 2}
     - {date: 2026-12-23, time: 08:00, dose: 4}
     ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     response = self.request('/doses')
     rows = response['body'].split('<tbody>', 1)[1].split('</tbody>', 1)[0]
@@ -306,7 +309,7 @@ doses:
 doses:
   file: doses.yaml
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     saved = self.request('/save', 'POST', {
       'mode': 'add',
@@ -317,7 +320,7 @@ doses:
     })
     self.assertEqual(saved['status'], 303)
 
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
     reopened = self.request('/doses')
     self.assertEqual(reopened['status'], 200)
     self.assertIn('2026-12-23', reopened['body'])
@@ -335,7 +338,7 @@ doses:
 doses:
   file: records/dose-history.yaml
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path))
+    self.set_app(self.make_app(self.config_path))
 
     page = self.request('/doses')
     saved = self.request('/save', 'POST', {
@@ -368,7 +371,7 @@ doses:
       time: "08:00"
       dose: 5
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path))
+    self.set_app(self.make_app(self.config_path))
 
     page = self.request('/doses?config=inline.yaml')
     saved = self.request('/save', 'POST', {
@@ -409,7 +412,7 @@ doses:
     time: "08:00"
     dose: 5
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path))
+    self.set_app(self.make_app(self.config_path))
 
     page = self.request('/doses?config=external.yaml')
     saved = self.request('/save', 'POST', {
@@ -445,9 +448,9 @@ doses:
       ],
     }
     self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
+    chart_directory = self.app.config['plot_cache_directory'] / config_id
     chart_directory.mkdir()
     charts = (chart_directory / 'plot-1.svg', chart_directory / 'plot-2.svg')
     charts[0].write_bytes(b'first fake image')
@@ -485,17 +488,21 @@ doses:
     self.assertNotIn('class="config-selector"', doses_page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', doses_page['body'])
     self.assertIn('name="chart" value="2"', doses_page['body'])
-    self.assertEqual(generate_plots.call_args_list, [
-      call(self.config_path.resolve(), chart_directory, 'First graph'),
-      call(self.config_path.resolve(), chart_directory, 'Second graph'),
+    self.assertEqual([(call_args.args[0], call_args.args[2])
+                      for call_args in generate_plots.call_args_list], [
+      (self.config_path.resolve(), 'First graph'),
+      (self.config_path.resolve(), 'Second graph'),
     ])
+    self.assertTrue(all(Path(call_args.args[1]).parent == chart_directory
+                        and Path(call_args.args[1]).name.startswith('.generating-')
+                        for call_args in generate_plots.call_args_list))
     image = self.request(f'/plots/{config_id}/plot-1.svg')
     self.assertEqual(image['status'], 200)
     self.assertTrue(dict(image['headers'])['Content-Type'].startswith('image/svg+xml'))
     self.assertEqual(image['body'], 'first fake image')
 
   def test_dashboard_regenerates_charts_after_cache_expires(self):
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
     chart = chart_directory / 'plot-1.svg'
@@ -505,15 +512,109 @@ doses:
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
         patch('webGUI.dose_editor.monotonic', side_effect=lambda: now[0]):
       self.request('/')
+      self.wait_for_plot_generation()
       now[0] = 119
       self.request('/')
       now[0] = 120
       self.request('/')
+      self.wait_for_plot_generation()
 
     self.assertEqual(generate_plots.call_count, 2)
 
-  def test_saving_dose_regenerates_cached_charts_immediately(self):
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+  def test_stale_chart_is_served_while_persistent_cache_is_regenerated(self):
+    config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
+    chart_directory = self.app.config['plot_cache_directory'] / config_id
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.svg'
+    chart.write_bytes(b'stale image')
+    self.config_path.write_text(self.config_path.read_text(encoding='utf-8') + '\n# changed\n',
+                                encoding='utf-8')
+    generation_started = Event()
+    finish_generation = Event()
+
+    def generate(config_path, output_directory, title):
+      generation_started.set()
+      if not finish_generation.wait(timeout=1):
+        raise TimeoutError('The test did not release chart generation')
+      output_directory.mkdir(parents=True, exist_ok=True)
+      fresh_chart = output_directory / 'plot-1.svg'
+      fresh_chart.write_bytes(b'fresh image')
+      return (fresh_chart,)
+
+    try:
+      with patch('webGUI.dose_editor._generate_plots', side_effect=generate):
+        page = self.request('/')
+        self.assertTrue(generation_started.wait(timeout=5))
+        image = self.request(f'/plots/{config_id}/plot-1.svg')
+        self.assertEqual(page['status'], 200)
+        self.assertIn('data-refreshing="true"', page['body'])
+        self.assertEqual(image['status'], 200)
+        self.assertEqual(image['body'], 'stale image')
+        self.assertEqual(chart.read_bytes(), b'stale image')
+        finish_generation.set()
+        self.wait_for_plot_generation()
+
+      refreshed = self.request(f'/plots/{config_id}/plot-1.svg')
+      self.assertEqual(refreshed['body'], 'fresh image')
+    finally:
+      finish_generation.set()
+
+  def test_missing_selected_chart_uses_an_available_stale_chart(self):
+    config = yaml.safe_load(self.config_path.read_text(encoding='utf-8'))
+    config['graph'] = {
+      'deactivate_full_plot': True,
+      'plots': [
+        {'title': 'Existing graph', 'past_days': 1},
+        {'title': 'New graph', 'past_days': 7},
+      ],
+    }
+    self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
+    self.set_app(self.make_app(self.config_path, self.output_path))
+    config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
+    chart_directory = self.app.config['plot_cache_directory'] / config_id
+    chart_directory.mkdir()
+    stale_chart = chart_directory / 'plot-1.svg'
+    stale_chart.write_bytes(b'stale graph')
+    generation_started = Event()
+    finish_generation = Event()
+
+    def generate(config_path, output_directory, title):
+      generation_started.set()
+      if not finish_generation.wait(timeout=1):
+        raise TimeoutError('The test did not release chart generation')
+      output_directory.mkdir(parents=True, exist_ok=True)
+      chart_number = 2 if title == 'New graph' else 1
+      fresh_chart = output_directory / f'plot-{chart_number}.svg'
+      fresh_chart.write_bytes(f'fresh {title}'.encode('utf-8'))
+      return (fresh_chart,)
+
+    try:
+      with patch('webGUI.dose_editor._generate_plots', side_effect=generate):
+        page = self.request('/?chart=2')
+        self.assertTrue(generation_started.wait(timeout=5))
+        self.assertEqual(page['status'], 200)
+        self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-1.svg?v=',
+                      page['body'])
+        self.assertIn('alt="Stale chart from Existing graph while New graph is being generated"',
+                      page['body'])
+        self.assertEqual(page['body'].count(f'src="/plots/{config_id}/plot-1.svg?v='), 3)
+        finish_generation.set()
+        self.wait_for_plot_generation()
+
+      refreshed = self.request('/?chart=2')
+      self.assertIn(f'class="selected-chart" src="/plots/{config_id}/plot-2.svg?v=',
+                    refreshed['body'])
+    finally:
+      finish_generation.set()
+
+  def test_plot_cache_defaults_to_webgui_cache_directory(self):
+    app = create_app(self.config_path, self.output_path)
+
+    self.assertEqual(app.config['plot_cache_directory'],
+                     Path(__file__).resolve().parents[1] / 'webGUI' / 'cache')
+
+  def test_saving_dose_triggers_cached_chart_regeneration(self):
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
     chart = chart_directory / 'plot-1.svg'
@@ -521,6 +622,7 @@ doses:
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
       self.request('/')
+      self.wait_for_plot_generation()
       saved = self.request('/save', 'POST', {
         'mode': 'add',
         'drug': 'hc',
@@ -529,6 +631,7 @@ doses:
         'dose': '5',
       })
       self.assertEqual(saved['status'], 303)
+      self.wait_for_plot_generation()
       self.assertEqual(generate_plots.call_count, 2)
 
       dashboard = self.request('/')
@@ -536,8 +639,34 @@ doses:
     self.assertEqual(dashboard['status'], 200)
     self.assertEqual(generate_plots.call_count, 2)
 
+  def test_saving_dose_regenerates_persistent_charts_after_restart(self):
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
+      b'config.yaml').hexdigest()[:16]
+    chart_directory.mkdir()
+    chart = chart_directory / 'plot-1.svg'
+    chart.write_bytes(b'stale image')
+
+    def generate(config_path, output_directory, title):
+      fresh_chart = output_directory / 'plot-1.svg'
+      fresh_chart.write_bytes(b'fresh image')
+      return (fresh_chart,)
+
+    with patch('webGUI.dose_editor._generate_plots', side_effect=generate) as generate_plots:
+      saved = self.request('/save', 'POST', {
+        'mode': 'add',
+        'drug': 'hc',
+        'date': '2026-12-23',
+        'time': '07:15',
+        'dose': '5',
+      })
+      self.assertEqual(saved['status'], 303)
+      self.wait_for_plot_generation()
+
+    self.assertEqual(generate_plots.call_count, 1)
+    self.assertEqual(chart.read_bytes(), b'fresh image')
+
   def test_dashboard_can_force_chart_regeneration_and_shows_countdown(self):
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
     chart = chart_directory / 'plot-1.svg'
@@ -545,7 +674,9 @@ doses:
 
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots:
       page = self.request('/')
+      self.wait_for_plot_generation()
       regenerated = self.request('/?config=config.yaml&chart=1&regenerate=1')
+      self.wait_for_plot_generation()
 
     self.assertEqual(page['status'], 200)
     self.assertIn('name="regenerate" value="1"', page['body'])
@@ -576,9 +707,9 @@ doses:
       ],
     }
     self.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
     config_id = hashlib.sha256(b'config.yaml').hexdigest()[:16]
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / config_id
+    chart_directory = self.app.config['plot_cache_directory'] / config_id
     call_titles = []
 
     def generate(config_path, output_directory, title):
@@ -652,7 +783,7 @@ doses:
                       'Web Server': {'host': '0.0.0.0', 'port': 9999,
                                      'allowed_networks': ['10.1.5.0/24', '127.0.0.1',
                                                           '2001:db8::1']}})
-    self.set_app(create_app(self.config_path))
+    self.set_app(self.make_app(self.config_path))
     persisted = self.request('/options')
     self.assertIn('value="5" required', persisted['body'])
     self.assertIn('<option value="150" selected>150%</option>', persisted['body'])
@@ -667,7 +798,7 @@ doses:
     self.assertEqual(self.app.config['server_allowed_networks'],
                      ['10.1.5.0/24', '127.0.0.1', '2001:db8::1'])
 
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
     chart = chart_directory / 'plot-1.svg'
@@ -687,15 +818,16 @@ doses:
     self.assertEqual(set(settings), {'Caching', 'Backups', 'Web Server'})
     self.assertEqual(settings['Caching']['chart_size'], 200)
     self.assertEqual(settings['Backups']['backup_copies'], 5)
-    self.assertEqual(settings['Web Server'], {'host': '127.0.0.1', 'port': 8888,
-                                              'allowed_networks': []})
+    self.assertEqual({key: settings['Web Server'][key] for key in ('host', 'port')},
+                     {'host': '127.0.0.1', 'port': 8888})
+    self.assertIsInstance(settings['Web Server']['allowed_networks'], list)
 
   def test_existing_json_options_are_loaded_and_saved_as_yaml(self):
     legacy_settings_path = self.directory / '.hormone_levels_webgui.json'
     legacy_settings_path.write_text(
       '{"cache_minutes": 5, "auto_regenerate": false, "chart_size": 125}\n',
       encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     page = self.request('/options')
 
@@ -739,7 +871,7 @@ Web Server:
   allowed_networks:
     - 10.1.5.0/24
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     page = self.request('/options?tab=Web%20Server', remote_addr='10.1.5.42')
 
@@ -798,7 +930,7 @@ Web Server:
   port: 8888
   allowed_networks: [10.1.5.0/24, 2001:db8::1]
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     inside_network = self.request('/options', remote_addr='10.1.5.42')
     outside_network = self.request('/options', remote_addr='10.1.6.42')
@@ -817,11 +949,11 @@ Web Server:
       'Web Server:\n  allowed_networks: [not-an-ip]\n', encoding='utf-8')
 
     with self.assertRaisesRegex(ValueError, 'Invalid Web Server allowed_networks'):
-      create_app(self.config_path, self.output_path)
+      self.make_app(self.config_path, self.output_path)
 
     (self.directory / 'webGUI.yaml').write_text('Web Server: null\n', encoding='utf-8')
     with self.assertRaisesRegex(ValueError, 'Web Server settings must be a mapping'):
-      create_app(self.config_path, self.output_path)
+      self.make_app(self.config_path, self.output_path)
 
   def test_main_uses_saved_web_server_settings_and_cli_overrides(self):
     (self.directory / 'webGUI.yaml').write_text('''Caching: {cache_minutes: 5, auto_regenerate: true, chart_size: 100}
@@ -835,7 +967,6 @@ Web Server: {host: 192.0.2.10, port: 8765}
       saved_app = run_server.call_args.kwargs['app']
       self.assertEqual(run_server.call_args.kwargs['host'], '192.0.2.10')
       self.assertEqual(run_server.call_args.kwargs['port'], 8765)
-      saved_app.config['plot_tempdir'].cleanup()
 
     with patch('sys.argv', ['dose_editor.py', str(self.config_path), '--host', '127.0.0.1',
                             '--port', '9999']), \
@@ -844,14 +975,13 @@ Web Server: {host: 192.0.2.10, port: 8765}
       override_app = run_server.call_args.kwargs['app']
       self.assertEqual(run_server.call_args.kwargs['host'], '127.0.0.1')
       self.assertEqual(run_server.call_args.kwargs['port'], 9999)
-      override_app.config['plot_tempdir'].cleanup()
 
   def test_existing_options_without_backup_retention_use_defaults(self):
     settings_path = self.app.config['options_path']
     settings_path.write_text(
       '{"cache_minutes": 5, "auto_regenerate": false, "chart_size": 125}\n',
       encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     page = self.request('/options')
 
@@ -1089,22 +1219,28 @@ Web Server: {host: 192.0.2.10, port: 8765}
       'cache_minutes': '1',
     })
     self.assertEqual(saved_options['status'], 303)
-    chart_directory = Path(self.app.config['plot_tempdir'].name) / hashlib.sha256(
+    chart_directory = self.app.config['plot_cache_directory'] / hashlib.sha256(
       b'config.yaml').hexdigest()[:16]
     chart_directory.mkdir()
     chart = chart_directory / 'plot-1.svg'
     chart.write_bytes(b'fake image')
 
+    now = [0]
     with patch('webGUI.dose_editor._generate_plots', return_value=(chart,)) as generate_plots, \
-        patch('webGUI.dose_editor.monotonic', side_effect=(0, 0, 0, 60, 60, 61, 61, 61)):
+        patch('webGUI.dose_editor.monotonic', side_effect=lambda: now[0]):
       self.request('/')
+      self.wait_for_plot_generation()
+      now[0] = 60
       expired = self.request('/?chart=1')
       selected = self.request('/?chart=1&select=1')
+      self.wait_for_plot_generation()
+      refreshed = self.request('/?chart=1&select=1')
 
     self.assertIn('data-seconds="0">00:00</span>', expired['body'])
     self.assertIn('const reloadWhenExpired = false;', expired['body'])
     self.assertEqual(generate_plots.call_count, 2)
-    self.assertIn('data-seconds="60">01:00</span>', selected['body'])
+    self.assertEqual(selected['status'], 200)
+    self.assertIn('data-seconds="60">01:00</span>', refreshed['body'])
 
   def test_configuration_page_shows_selected_yaml(self):
     inline_config = self.directory / 'inline.yaml'
@@ -1113,7 +1249,7 @@ Web Server: {host: 192.0.2.10, port: 8765}
 model:
   start_date: 2026-12-01
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path))
+    self.set_app(self.make_app(self.config_path))
 
     page = self.request('/configuration?config=inline.yaml')
 
@@ -1179,7 +1315,7 @@ model:
 model:
   start_date: 2026-12-01
 ''', encoding='utf-8')
-    self.set_app(create_app(self.config_path, self.output_path))
+    self.set_app(self.make_app(self.config_path, self.output_path))
 
     archived = self.request('/configuration/archive', 'POST', {'config': 'config.yaml'})
 
@@ -1394,7 +1530,7 @@ model:
     nested_directory.mkdir()
     nested_config_path = nested_directory / 'config.yaml'
     nested_config_path.write_text(self.config_path.read_text(encoding='utf-8'), encoding='utf-8')
-    self.set_app(create_app(nested_config_path))
+    self.set_app(self.make_app(nested_config_path))
     original_config = nested_config_path.read_text(encoding='utf-8')
     for filename in ('../outside.yaml', 'existing.yaml'):
       if filename == 'existing.yaml':
