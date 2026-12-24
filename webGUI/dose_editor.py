@@ -1314,8 +1314,8 @@ def _render_graph_editor(selected_config: str, section: str, value: Any,
         <input type="hidden" name="config" value="{escape(selected_config, quote=True)}">
         <input type="hidden" name="section" value="{escape(section, quote=True)}">
         <div class="graph-fields">
-          <label>Minimum value<input type="number" name="graph_y_min" step="any" value="{escape(values['y_min'], quote=True)}" required></label>
-          <label>Maximum value<input type="number" name="graph_y_max" step="any" value="{escape(values['y_max'], quote=True)}" required></label>
+          <label>Minimum y-value<input type="number" name="graph_y_min" step="any" value="{escape(values['y_min'], quote=True)}" required></label>
+          <label>Maximum y-value<input type="number" name="graph_y_max" step="any" value="{escape(values['y_max'], quote=True)}" required></label>
           <label>Graph units value<input type="number" name="graph_units_value" min="1" step="1" value="{escape(values['units_value'], quote=True)}" required></label>
           <label>Graph units unit<select name="graph_units_unit" required>{_graph_time_unit_options(values['units_unit'])}</select></label>
           <label>X-axis label<input name="graph_x_label" value="{escape(values['x_label'], quote=True)}" required></label>
