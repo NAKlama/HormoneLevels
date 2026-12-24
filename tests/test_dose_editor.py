@@ -442,6 +442,8 @@ doses:
     self.assertIn('<details class="menu" open>', page['body'])
     self.assertIn('href="/configuration?config=config.yaml&amp;chart=1"', page['body'])
     self.assertIn('href="/doses?config=config.yaml&amp;chart=1"', page['body'])
+    self.assertLess(page['body'].index('>Dose editor</a>'),
+                    page['body'].index('>Configuration</a>'))
     self.assertIn('<div class="chart-thumbnails" aria-label="Chart thumbnails">', page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=1&amp;select=1" aria-current="true"', page['body'])
     self.assertIn('href="/?config=config.yaml&amp;chart=2&amp;select=1"', page['body'])

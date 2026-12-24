@@ -446,8 +446,8 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
   if selected_chart is None:
     selected_chart = request.query.get('chart')
   nav_items = []
-  for key, label in (('home', 'Overview'), ('configuration', 'Configuration'),
-                     ('doses', 'Dose editor'), ('options', 'Options')):
+  for key, label in (('home', 'Overview'), ('doses', 'Dose editor'),
+                     ('configuration', 'Configuration'), ('options', 'Options')):
     query_values = {'config': selected_config}
     if selected_chart is not None:
       query_values['chart'] = selected_chart
