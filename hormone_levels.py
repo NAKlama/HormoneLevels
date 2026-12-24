@@ -140,9 +140,13 @@ class HormoneLevels:
     for drug_key, drug_obj in config.drugs.items():
       drug_name = drug_obj['name']
       drug_factor = drug_obj['factor']
-      drug_class = drug_db(drug_name)
+      drug_class = drug_db(drug_name, config.drug_definitions)
+
       if drug_class is not None:
-        self.drugs[drug_key] = drug_class()
+        if isinstance(drug_class, type):
+          self.drugs[drug_key] = drug_class()
+        elif isinstance(drug_class, Drug):
+          self.drugs[drug_key] = drug_class
         self.drugs[drug_key].factor = drug_factor
       else:
         print(f"WARNING: Cannot find drug {drug_name} in database")

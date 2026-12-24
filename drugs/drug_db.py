@@ -64,7 +64,7 @@ BASE_DRUG_DB = {
   "glucocorticoids": Glucocorticoid,
 }
 
-def drug_db(drug_string: str, additional_drugs: Optional[Dict[str, type]] = None) -> Optional[type | Drug]:
+def drug_db(drug_string: str, additional_drugs: Optional[Dict[str, Drug]] = None) -> Optional[type | Drug]:
   if drug_string.lower() in BASE_DRUG_DB:
     return BASE_DRUG_DB[drug_string.lower()]
 

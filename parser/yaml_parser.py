@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Dict, Union, List, TypedDict, Optional, Tuple, Any, TypeVar
 from datetime import datetime, date, timedelta, time
+from drugs.drug import Drug
 
 import funcy
 from yaml import load
@@ -81,19 +82,33 @@ class YAMLgraph(TypedDict):
   bands:                List[YAMLplotBand]
 
 
+class YAMLDrugDefinition(TypedDict):
+  name:               str
+  half_life:          timedelta
+  flood_in:           Optional[List[float]]
+  flood_in_timedelta: Optional[timedelta]
+  metabolites:        List[Tuple[str, float]]
+  factor:             float
+  add_drugs:          Optional[List[Tuple[str, float]]]
+
+
 class YAMLparser(object):
-  drugs:            Dict[str, YAMLdrug]
-  model:            YAMLmodel
-  graph:            YAMLgraph
-  labs:             List[YAMLlabs]
-  doses:            Dict[str, List[YAMLdose]]
-  print_estimates:  List[datetime]
+  drugs:                Dict[str, YAMLdrug]
+  model:                YAMLmodel
+  graph:                YAMLgraph
+  labs:                 List[YAMLlabs]
+  doses:                Dict[str, List[YAMLdose]]
+  _drug_definitions:    List[YAMLDrugDefinition]
+  drug_definitions:     Dict[str, Drug]
+  print_estimates:      List[datetime]
 
   def __init__(self, file: Path):
-    self.drugs            = {}
-    self.labs             = []
-    self.doses            = {}
-    self.print_estimates  = []
+    self.drugs                = {}
+    self.labs                 = []
+    self.doses                = {}
+    self.print_estimates      = []
+    self.drug_definitions     = {}
+    self._drug_definitions    = []
     with file.open('r') as yaml_file:
       raw_yaml_data = load(yaml_file, Loader=Loader)
       self.parse_drugs(raw_yaml_data)
@@ -102,6 +117,24 @@ class YAMLparser(object):
       self.parse_labs(raw_yaml_data)
       self.parse_doses(raw_yaml_data)
       self.parse_print_estimates(raw_yaml_data)
+      self.parse_drug_definitions(raw_yaml_data)
+    for dd in self._drug_definitions:
+      new_drug = Drug(dd['name'], dd['half_life'])
+      fi_timedelta = dd['flood_in_timedelta']
+      if fi_timedelta is not None and fi_timedelta > timedelta(seconds=1):
+        new_drug.flood_in_timedelta = fi_timedelta
+      fi_flood_in = dd['flood_in']
+      if fi_flood_in is not None:
+        new_drug.set_flood_in(fi_flood_in)
+      for metabolite in dd['metabolites']:
+        new_drug.add_metabolite(metabolite[0], metabolite[1])
+      new_drug.factor = dd['factor']
+      fi_add_drugs = dd['add_drugs']
+      if fi_add_drugs is not None:
+        for ad in fi_add_drugs:
+          new_drug.add_drugs.append((ad[0], ad[1]))
+      self.drug_definitions[dd['name']] = new_drug
+
 
   @staticmethod
   def __general_parser(data: Dict[str, Any],
@@ -267,6 +300,41 @@ class YAMLparser(object):
         if unit in ['microseconds', 'microsecond', 'us', 'µs']:
           return timedelta(microseconds=val)
         return None
+      if "seconds" in d or "minutes" in d or "hours" in d or "days" in d:
+        res = timedelta(seconds=0)
+        if "seconds" in d:
+          sec = d["seconds"]
+          if isinstance(sec, int) or isinstance(sec, float):
+            res += timedelta(seconds=sec)
+          elif isinstance(sec, str):
+            res += timedelta(seconds=float(sec))
+          else:
+            raise Exception("ERROR: seconds must be a number")
+        if "minutes" in d:
+          minutes = d["minutes"]
+          if isinstance(minutes, int) or isinstance(minutes, float):
+            res += timedelta(minutes=minutes)
+          elif isinstance(minutes, str):
+            res += timedelta(minutes=float(minutes))
+          else:
+            raise Exception("ERROR: minutes must be a number")
+        if "hours" in d:
+          hours = d["hours"]
+          if isinstance(hours, int) or isinstance(hours, float):
+            res += timedelta(hours=hours)
+          elif isinstance(hours, str):
+            res += timedelta(hours=float(hours))
+          else:
+            raise Exception("ERROR: hours must be a number")
+        if "days" in d:
+          days = d["days"]
+          if isinstance(days, int) or isinstance(days, float):
+            res += timedelta(days=days)
+          elif isinstance(days, str):
+            res += timedelta(days=float(days))
+          else:
+            raise Exception("ERROR: days must be a number")
+        return res
       return None
 
     if not isinstance(field_in, list):
@@ -702,3 +770,81 @@ class YAMLparser(object):
       cumulative_length += len(doses)
     if cumulative_length == 0:
       raise Exception("ERROR: we need doese to do a calculation")
+
+  def parse_drug_definitions(self, raw_data: Dict[str, Any]):
+    def __parse_metabolites(metabolites_raw: List[Dict[str, Any]] | Dict[str, Any]):
+      metabolites_out = []
+      metabolites_in = []
+      if isinstance(metabolites_raw, dict):
+        metabolites_in = [metabolites_raw]
+      else:
+        metabolites_in = metabolites_raw
+      for met in metabolites_in:
+        m_name = self._parse_str(met, ["name", "drug"], None)
+        if m_name is None:
+          raise Exception("ERROR: Metabolite drug needs a name defined in a field 'name' or 'drug'.")
+        m_factor = self._parse_float(met, ["factor"], None)
+        if m_factor is None:
+          raise Exception("ERROR: Metabolite drug needs a factor defined in a field 'factor'.")
+        metabolites_out.append({"name": m_name, "factor": m_factor})
+      return metabolites_out
+
+    drug_definitions = None
+    if 'drug_definition' in raw_data:
+      drug_definitions = raw_data['drug_definition']
+    if 'drug_definitions' in raw_data:
+      drug_definitions = raw_data['drug_definitions']
+    if 'drug-definition' in raw_data:
+      drug_definitions = raw_data['drug-definition']
+    if 'drug-definitions' in raw_data:
+      drug_definitions = raw_data['drug-definitions']
+    if drug_definitions is None:
+      return
+    if not isinstance(drug_definitions, list):
+      drug_definitions = [drug_definitions]
+    for drug_def in drug_definitions:
+      name = ""
+      if "name" in drug_def:
+        name = drug_def["name"]
+      else:
+        raise Exception("ERROR: drug definition needs a name")
+      half_life = self._parse_timedelta(drug_def, "half_life", None)
+      if half_life is None:
+        if "add_drugs" in drug_def:
+          half_life = timedelta()
+        else:
+          raise Exception("ERROR: drug definition needs a half life")
+      flood_in = None
+      if "flood_in" in drug_def:
+        if isinstance(drug_def["flood_in"], list):
+          for fi in drug_def["flood_in"]:
+            if not isinstance(fi, int) or isinstance(fi, float):
+              raise Exception("ERROR: flood_in must be either a string or a list of integers / floats")
+          flood_in = drug_def["flood_in"]
+        elif isinstance(drug_def["flood_in"], str):
+          try:
+            if "," in drug_def["flood_in"]:
+              flood_in = [float(fi) for fi in drug_def["flood_in"].split(",")]
+            else:
+              flood_in = [float(fi) for fi in drug_def["flood_in"].split(" ")]
+          except ValueError:
+            raise Exception("ERROR: flood_in must be either a string or a list of integers")
+        else:
+          raise Exception("ERROR: flood_in must be either a string or a list of integers")
+      flood_in_timedelta = self._parse_timedelta(drug_def, "flood_in_timedelta", None)
+      metabolites = []
+      if "metabolites" in drug_def:
+        metabolites = __parse_metabolites(drug_def["metabolites"])
+      factor = self._parse_float(drug_def, "factor", 1.0)
+      assert factor is not None
+      add_drugs = None
+      if "add_drugs" in drug_def:
+        add_drugs = __parse_metabolites(drug_def["add_drugs"])
+      self._drug_definitions.append(YAMLDrugDefinition(
+        name=name,
+        half_life=half_life,
+        flood_in=flood_in,
+        flood_in_timedelta=flood_in_timedelta,
+        metabolites=metabolites,
+        factor=factor,
+        add_drugs=add_drugs))

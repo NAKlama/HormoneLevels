@@ -31,7 +31,7 @@ class Drug(object):
   metabolites:            List[Tuple[str, float]]
   factor:                 float
   add_drugs:              List[Tuple[str, float]]
-  met_fact_cache:         Dict[timedelta, float]
+  _met_fact_cache:        Dict[timedelta, float]
 
 
   def __init__(self, name: str, half_life: timedelta, drug_class: Optional[DrugClass] = None):
@@ -44,7 +44,7 @@ class Drug(object):
     self.metabolites        = []
     self.factor             = 1.0
     self.add_drugs          = []
-    self.met_fact_cache     = {}
+    self._met_fact_cache    = {}
 
   def set_flood_in(self, flood_in: List[float]):
     self.flood_in = flood_in
@@ -55,11 +55,11 @@ class Drug(object):
     self.metabolites.append((drug_in, factor))
 
   def get_metabolism_factor(self, step: timedelta) -> float:
-    if step in self.met_fact_cache:
-      return self.met_fact_cache[step]
+    if step in self._met_fact_cache:
+      return self._met_fact_cache[step]
     hl_step = self.half_life.total_seconds() / step.total_seconds()
     factor = 2 ** (-1.0 / hl_step)
-    self.met_fact_cache[step] = factor
+    self._met_fact_cache[step] = factor
     return factor
 
   def get_metabolites(self, decay_amount: float) -> List[Tuple[str, float]]:
