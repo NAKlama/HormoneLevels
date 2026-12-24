@@ -622,6 +622,8 @@ class YAMLparser(object):
         if drug not in self.doses:
           self.doses[drug] = []
         for dose in d_doses:
+          if isinstance(dose, dict) and dose.get('commented') is True:
+            continue
           if 'date' in dose:
             hour = self._parse_int(dose, 'hour', 9)
             assert hour is not None

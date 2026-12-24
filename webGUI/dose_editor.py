@@ -230,6 +230,11 @@ def _normalise_dose(record: Any) -> Dict[str, Any]:
   }
   if 'repeat' in record:
     normalized['repeat'] = _normalise_repeat(record['repeat'])
+  if 'commented' in record:
+    if not isinstance(record['commented'], bool):
+      raise ValueError("The commented field must be true or false")
+    if record['commented']:
+      normalized['commented'] = True
   return normalized
 
 
@@ -377,12 +382,35 @@ class DoseStore:
       existing = self.get_dose(original_drug, original_index)
       if repeat is None and not repeat_form_present and 'repeat' in existing:
         entry['repeat'] = deepcopy(existing['repeat'])
+      if existing.get('commented'):
+        entry['commented'] = True
       updated[original_drug].pop(original_index)
     elif mode != 'add':
       raise ValueError("Unknown dose operation")
 
     updated.setdefault(drug, []).append(entry)
     _sort_doses(updated)
+    self._write_doses(updated)
+    self.doses = updated
+
+  def set_commented(self, drug: str, index: int, commented: bool) -> None:
+    if not isinstance(commented, bool):
+      raise ValueError("The commented state must be true or false")
+    self.get_dose(drug, index)
+    updated = deepcopy(self.doses)
+    if commented:
+      updated[drug][index]['commented'] = True
+    else:
+      updated[drug][index].pop('commented', None)
+    self._write_doses(updated)
+    self.doses = updated
+
+  def delete_commented(self, drug: str, index: int) -> None:
+    entry = self.get_dose(drug, index)
+    if not entry.get('commented'):
+      raise ValueError("Only commented doses can be deleted")
+    updated = deepcopy(self.doses)
+    updated[drug].pop(index)
     self._write_doses(updated)
     self.doses = updated
 
@@ -394,6 +422,7 @@ class DoseStore:
           'time': entry['time'],
           'dose': entry['dose'],
           **({'repeat': entry['repeat']} if 'repeat' in entry else {}),
+          **({'commented': True} if entry.get('commented') else {}),
         }
         for entry in records
       ]
@@ -465,6 +494,9 @@ def _render_layout(page: str, title: str, content: str, config_files: Dict[str, 
     th, td {{ border-bottom: 1px solid #d5dbe1; padding: .65rem; text-align: left; }}
     th {{ background: #f2f5f8; }}
     .error {{ color: #9b1c1c; }} .success {{ color: #176b36; }} .empty {{ text-align: center; color: #687684; }}
+    .commented-dose {{ color: #7a858f; }}
+    .dose-actions {{ display: flex; flex-wrap: wrap; gap: .35rem; }}
+    .dose-action {{ display: inline; }}
     .output {{ overflow-wrap: anywhere; }}
     .configuration-section {{ background: #f2f5f8; border-radius: 8px; margin: 1rem 0; padding: 1rem; }}
     .configuration-tabs {{ border-bottom: 1px solid #8794a2; display: flex; gap: .35rem; margin-top: 1rem; overflow-x: auto; }}
@@ -572,14 +604,35 @@ def _render_page(store: DoseStore, edit: Optional[Tuple[str, int]] = None,
       unit = repeat['unit']
       unit_label = unit if repeat['value'] == 1 else f'{unit}s'
       repeat_text = f'Every {repeat["value"]} {unit_label}, {repeat["count"]} times'
+    commented = record.get('commented', False)
+    form_config = f'<input type="hidden" name="config" value="{escape(selected_config, quote=True)}">'
+    form_drug = f'<input type="hidden" name="drug" value="{escape(drug, quote=True)}">'
+    form_index = f'<input type="hidden" name="index" value="{index}">'
+    comment_value = 'false' if commented else 'true'
+    comment_label = 'Uncomment' if commented else 'Comment out'
+    comment_form = (
+      f'<form class="dose-action" action="/doses/comment" method="post">'
+      f'{form_config}{form_drug}{form_index}'
+      f'<input type="hidden" name="commented" value="{comment_value}">'
+      f'<button type="submit">{comment_label}</button></form>'
+    )
+    delete_form = ''
+    if commented:
+      delete_form = (
+        '<form class="dose-action" action="/doses/delete" method="post" '
+        'onsubmit="return confirm(\'Delete this commented dose?\');">'
+        f'{form_config}{form_drug}{form_index}'
+        '<button type="submit">Delete</button></form>'
+      )
+    row_class = ' class="commented-dose"' if commented else ''
     rows.append(
-      '<tr>'
+      f'<tr{row_class}>'
       f'<td>{escape(store.drugs.get(drug, drug))}</td>'
       f'<td>{escape(record["date"])}</td>'
       f'<td>{escape(record["time"])}</td>'
       f'<td>{escape(format(record["dose"], "g"))}</td>'
       f'<td>{escape(repeat_text)}</td>'
-      f'<td>{edit_link}</td>'
+      f'<td><div class="dose-actions">{edit_link}{comment_form}{delete_form}</div></td>'
       '</tr>'
     )
   if not rows:
@@ -1779,6 +1832,44 @@ def create_app(config_path: Path, output_path: Optional[Path] = None) -> Bottle:
     if selected_config != default_config:
       redirect_query['config'] = selected_config
     return redirect(f'/doses?{urlencode(redirect_query)}', code=303)
+
+  def update_dose_state(delete: bool = False):
+    selected_config = request.forms.get('config') or default_config
+    store = default_store
+    try:
+      store = get_store(selected_config)
+      drug = request.forms.get('drug', '')
+      index = int(request.forms.get('index', ''))
+      if delete:
+        store.delete_commented(drug, index)
+      else:
+        commented_value = request.forms.get('commented', '')
+        if commented_value not in ('true', 'false'):
+          raise ValueError('Choose whether the dose should be commented out')
+        store.set_commented(drug, index, commented_value == 'true')
+    except (ValueError, TypeError) as error:
+      response.status = 400
+      safe_config = selected_config if selected_config in config_files else default_config
+      return _render_page(store, error=str(error), config_files=config_files,
+                          selected_config=safe_config, default_config=default_config)
+
+    if invalidate_cached_plots(selected_config):
+      try:
+        get_cached_plots(selected_config)
+      except Exception:
+        pass
+    redirect_query = {'saved': '1'}
+    if selected_config != default_config:
+      redirect_query['config'] = selected_config
+    return redirect(f'/doses?{urlencode(redirect_query)}', code=303)
+
+  @app.post('/doses/comment')
+  def comment_dose():
+    return update_dose_state()
+
+  @app.post('/doses/delete')
+  def delete_commented_dose():
+    return update_dose_state(delete=True)
 
   return app
 

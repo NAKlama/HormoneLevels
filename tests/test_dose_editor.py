@@ -138,6 +138,56 @@ doses:
       'repeat': {'unit': 'day', 'value': 1, 'count': 2},
     }])
 
+  def test_comment_uncomment_and_delete_commented_doses(self):
+    rejected = self.request('/doses/delete', 'POST', {
+      'config': 'config.yaml', 'drug': 'hc', 'index': '0',
+    })
+    self.assertEqual(rejected['status'], 400)
+    self.assertIn('Only commented doses can be deleted', rejected['body'])
+
+    commented = self.request('/doses/comment', 'POST', {
+      'config': 'config.yaml', 'drug': 'hc', 'index': '0', 'commented': 'true',
+    })
+    self.assertEqual(commented['status'], 303)
+    saved = yaml.safe_load(self.output_path.read_text(encoding='utf-8'))
+    self.assertTrue(saved['hc'][0]['commented'])
+
+    page = self.request('/doses')
+    self.assertIn('<tr class="commented-dose">', page['body'])
+    self.assertIn('.commented-dose { color: #7a858f; }', page['body'])
+    self.assertIn('>Uncomment</button>', page['body'])
+    self.assertIn('onsubmit="return confirm(\'Delete this commented dose?\');"', page['body'])
+
+    uncommented = self.request('/doses/comment', 'POST', {
+      'config': 'config.yaml', 'drug': 'hc', 'index': '0', 'commented': 'false',
+    })
+    self.assertEqual(uncommented['status'], 303)
+    saved = yaml.safe_load(self.output_path.read_text(encoding='utf-8'))
+    self.assertNotIn('commented', saved['hc'][0])
+
+    self.request('/doses/comment', 'POST', {
+      'config': 'config.yaml', 'drug': 'hc', 'index': '0', 'commented': 'true',
+    })
+    deleted = self.request('/doses/delete', 'POST', {
+      'config': 'config.yaml', 'drug': 'hc', 'index': '0',
+    })
+    self.assertEqual(deleted['status'], 303)
+    saved = yaml.safe_load(self.output_path.read_text(encoding='utf-8'))
+    self.assertEqual(saved['hc'], [])
+
+  def test_commented_doses_are_skipped_by_graph_parser(self):
+    parser = YAMLparser.__new__(YAMLparser)
+    parser.drugs = {'hc': object()}
+    parser.doses = {}
+
+    parser.parse_doses({'doses': {'hc': [
+      {'date': '2026-12-20', 'time': '08:00', 'dose': 5, 'commented': True},
+      {'date': '2026-12-21', 'time': '08:00', 'dose': 10},
+    ]}})
+
+    self.assertEqual(len(parser.doses['hc']), 1)
+    self.assertEqual(parser.doses['hc'][0]['dose'], 10.0)
+
   def test_repeat_pattern_can_be_added_updated_and_removed(self):
     added = self.request('/save', 'POST', {
       'mode': 'add',
